@@ -257,12 +257,17 @@ Key behaviors:
 - When enabled, writes either:
   - The full path of the currently selected file (if one is selected and you pressed `Enter`)
   - The current directory path (if you pressed `Shift-Enter`)
-- Automatically quits the application after writing
+- Quits after writing when `quit_after_output` is on (`\` toggles it)
 
-`Shift-Enter` is only visible when the terminal reports the Shift modifier on
-Enter (`CSI 13;2u`, the kitty keyboard protocol). Hire does not switch the
-terminal into that mode itself, so a terminal that does not send it by default
-delivers a plain Enter, which writes the selected file's path.
+`Shift-Enter` is only distinguishable while `quit_after_output` is on: hire then
+enables the terminal's enhanced keyboard mode
+(`REPORT_ALL_KEYS_AS_ESCAPE_CODES`) and disables it when the mode is turned off
+or hire exits. On a terminal which does not support that mode, bind the
+`output_path` command instead; it has no default key:
+
+```toml
+{ key = "x", run = "output_path" },  # write the current directory
+```
 
 This feature should be used with `--output-file` argument:
 

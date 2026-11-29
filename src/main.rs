@@ -72,6 +72,13 @@ fn main() -> AppResult<()> {
     check_start_path(&args, &mut app)?;
     shell_at_startup(&args, &mut app)?;
 
+    // `--quit-after-output` needs the enhanced keyboard mode from the first
+    // frame, just like toggling it later does.
+    let enhanced = app.quit_after_output;
+    if let Err(err) = app.set_keyboard_enhancement(enhanced) {
+        app.app_error.append_errors(err.iter());
+    }
+
     'outer: loop {
         if app.quit_now {
             break;
@@ -221,6 +228,9 @@ fn main() -> AppResult<()> {
         }
     }
     
+    // Pop the keyboard enhancement flags before leaving the alternate screen.
+    let _ = app.set_keyboard_enhancement(false);
+
     // Leave the terminal in its normal mouse/paste mode.
     app.disable_terminal_modes();
     ratatui::restore();

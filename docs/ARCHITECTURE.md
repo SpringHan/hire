@@ -184,6 +184,11 @@ Responsibilities:
   attaches a shell. The two flags conflict.
 - `check_output` / `check_start_path` — apply `--output-file` /
   `--quit-after-output` / `--start-from`.
+- `App::set_keyboard_enhancement` — after the startup options are applied and
+  before the loop, push the terminal's enhanced keyboard flags when the startup
+  options set `quit_after_output` (`--quit-after-output`; the mode
+  `Shift-Enter` needs); `\` (`AppCommand::QuitAfterOutput`) calls the same
+  method on every toggle, and `main` pops the flags before `ratatui::restore`.
 - `macro_check_before_key` / `macro_check_with_key` — replay a recorded macro
   (`execute_macro`) before reading input, and record keys while a macro is being
   recorded.
@@ -235,6 +240,14 @@ Responsibilities:
   `mouse_buttons` (buttons currently held, used to end a drag cleanly) and
   `shell_area` (the rectangle of the shell screen, used to translate/clamp
   mouse coordinates).
+- Terminal keyboard mode: `keyboard_enhanced` records whether
+  `set_keyboard_enhancement` pushed the flags; the method pushes
+  `DISAMBIGUATE_ESCAPE_CODES | REPORT_ALL_KEYS_AS_ESCAPE_CODES` (the latter is
+  needed to tell `Shift-Enter` from `Enter`) when enabled and pops one level
+  otherwise. It follows `quit_after_output`, so ordinary typing keeps the
+  legacy encoding. Support is not probed: the query can block for two seconds
+  on terminals which do not answer, and an unsupported terminal ignores the
+  push.
 - File-list lifecycle: `init_all_files`, `init_parent_files`,
   `init_current_files`, `init_child_files`, `read_files`, `refresh_parent_item`,
   `refresh_current_item`, `refresh_child_item`, `refresh_select_item`,
@@ -407,7 +420,7 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 | File | Purpose |
 | --- | --- |
 | `command/mod.rs` | Wires the submodules and re-exports `cmds::*` and `AppCommand`. |
-| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
+| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
 | `command/cmds.rs` | Filesystem commands: `rename_file`, `create_file`, `create_symlink`, `file_exists`. |
 | `command/cmd_utils.rs` | Command-line mode plumbing on `App`/`Block` (enter/set/append/quit/parse, history, expand). |
 
@@ -572,10 +585,11 @@ early-returns an `anyhow`-backed error.
   (`Ctrl-b/f/a/e/n/p`, `Ctrl-g`, `Ctrl-Backspace`, `Alt-f` / `Alt-b`),
   `Backspace`, `Esc`, `Enter`, arrows, and `Tab` (completion / `Alt-Ctrl-Tab`
   expand). `Enter` in the browser writes the selected file's path to the output
-  file while `Shift-Enter` writes the current directory; the modifier only
-  arrives on terminals which report Enter as `CSI u` (the kitty keyboard
-  protocol), because a legacy Enter byte is the same with and without Shift.
-  Hire does not push the enhancement flags itself.
+  file while `Shift-Enter` writes the current directory. `Shift-Enter` is
+  distinguishable only while `quit_after_output` is on (hire then pushes the
+  terminal's `REPORT_ALL_KEYS_AS_ESCAPE_CODES` mode; see
+  `App::set_keyboard_enhancement`); `AppCommand::OutputPath` writes the
+  directory without a default binding, for terminals which ignore the mode.
   `Ctrl-b`/`Ctrl-f` scroll the expanded view sideways and only move the
   cursor when nothing is expanded; `Ctrl-p`/`Ctrl-n` page the expanded view.
   Non-control characters go to the active `SwitchCase`, the command line, or
@@ -1470,7 +1484,8 @@ drops entries removed from them, and keeps the defaults of a user config which
 cannot be parsed), `command::types::test::test_reload_config_command`
 (`reload_config` parses to `AppCommand::ReloadConfig`) and
 `test_enter_command_line_command` (`enter_command_line` parses to
-`AppCommand::EnterCommandLine`), `test_edit_append_filename_command`
+`AppCommand::EnterCommandLine`), `test_output_path_command` (`output_path`
+parses to `AppCommand::OutputPath`), `test_edit_append_filename_command`
 (`edit_append_filename` parses to `AppCommand::EditAppendFsName`),
 `test_preview_commands` (`preview_search` and the `next`/`prev` forms of the
 three preview scroll commands parse, and the argument is required),

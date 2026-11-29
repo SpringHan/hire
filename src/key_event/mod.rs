@@ -509,6 +509,7 @@ impl AppCommand {
             AppCommand::ShowNaviIndex   => app.navi_index.init(),
             AppCommand::MarkExpand      => app.mark_expand = true,
             AppCommand::OutputFile      => output_path(app, terminal, true)?,
+            AppCommand::OutputPath      => output_path(app, terminal, false)?,
             AppCommand::GotoFile        => jump_to_temp_file(app)?,
             AppCommand::PrevPath        => goto_prev_path(app)?,
             AppCommand::EditDelete      => edit::mark_delete(app)?,
@@ -526,7 +527,12 @@ impl AppCommand {
             AppCommand::SingleSymlink   => paste_operation::make_single_symlink(app)?,
             AppCommand::SudoSession     => sudo_session::sudo_session(app, terminal)?,
             AppCommand::EditGotoTop     => edit::item_navigation(app, Goto::Index(0))?,
-            AppCommand::QuitAfterOutput => app.quit_after_output = !app.quit_after_output,
+            AppCommand::QuitAfterOutput => {
+                app.quit_after_output = !app.quit_after_output;
+
+                let enabled = app.quit_after_output;
+                app.set_keyboard_enhancement(enabled)?;
+            },
             AppCommand::ReloadConfig    => crate::config::load_config(app)?,
 
 

@@ -19,6 +19,14 @@ use ratatui::text::Text;
 use image_preview::ImagePreview;
 use highlight::HighlightPreview;
 use ratatui::widgets::ListState;
+use ratatui::crossterm::{
+    event::{
+        KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    execute,
+};
 
 use crate::config::{AppConfig, Keymap};
 use crate::error::{AppError, AppResult};
@@ -195,6 +203,11 @@ pub struct App<'a> {
     pub app_error: AppError,
 
     pub quit_after_output: bool,
+
+    /// Whether the terminal's enhanced keyboard mode is on. It follows
+    /// `quit_after_output`; see `set_keyboard_enhancement`.
+    pub keyboard_enhanced: bool,
+
     /// The temporary file for communicating between hire and other programs.
     pub temp_file: String,
 
@@ -273,6 +286,7 @@ impl<'a> Default for App<'a> {
             app_error: AppError::new(),
 
             quit_after_output: false,
+            keyboard_enhanced: false,
             temp_file: String::from("/tmp/hire.tmp"),
 
             quit_now: false,
@@ -289,6 +303,36 @@ impl<'a> Default for App<'a> {
 impl<'a> App<'a> {
     pub fn root(&self) -> bool {
         self.path.to_string_lossy() == "/"
+    }
+
+    /// Push or pop the terminal's enhanced keyboard mode.
+    ///
+    /// `REPORT_ALL_KEYS_AS_ESCAPE_CODES` is needed to tell `Shift-Enter` from
+    /// `Enter`, but it changes the encoding of every key. It therefore follows
+    /// `quit_after_output`, and a user on a terminal which ignores it can bind
+    /// `output_path` instead. Support is not probed: the query blocks for up to
+    /// two seconds on terminals that do not answer, while an unsupported
+    /// terminal ignores the push.
+    pub fn set_keyboard_enhancement(&mut self, enabled: bool) -> AppResult<()> {
+        if self.keyboard_enhanced == enabled {
+            return Ok(())
+        }
+
+        if enabled {
+            execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                )
+            )?;
+        } else {
+            execute!(io::stdout(), PopKeyboardEnhancementFlags)?;
+        }
+
+        self.keyboard_enhanced = enabled;
+
+        Ok(())
     }
 
     /// The directory the current block lists. At the root it is the selected

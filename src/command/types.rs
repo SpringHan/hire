@@ -33,6 +33,10 @@ pub enum AppCommand {
     GotoBottom,
     HideOrShow,
     OutputFile,
+    /// Write the current directory instead of the selected file. It has no
+    /// default binding; a keymap entry can provide one for terminals which
+    /// cannot report `Shift-Enter`.
+    OutputPath,
     MarkExpand,
     PathHistory,
     ShowNaviIndex,
@@ -150,6 +154,7 @@ impl AppCommand {
             "hide_or_show"      => Self::HideOrShow,
             "mark_expand"       => Self::MarkExpand,
             "output_file"       => Self::OutputFile,
+            "output_path"       => Self::OutputPath,
             "path_history"      => Self::PathHistory,
             "sudo_session"      => Self::SudoSession,
             "full_path"         => Self::PrintFullPath,
@@ -273,6 +278,16 @@ mod test {
         assert!(matches!(
             AppCommand::from_str("reload_config").unwrap(),
             AppCommand::ReloadConfig
+        ));
+    }
+
+    /// `output_path` ships without a key; a user's keymap can add one for a
+    /// terminal which cannot report `Shift-Enter`.
+    #[test]
+    fn test_output_path_command() {
+        assert!(matches!(
+            AppCommand::from_str("output_path").unwrap(),
+            AppCommand::OutputPath
         ));
     }
 
