@@ -62,6 +62,40 @@ pub fn open_shell(app: &mut App, origin: ShellOrigin) -> AppResult<()> {
     attach(app, id)
 }
 
+/// Run `command` in a shell mounted on the current tab, without attaching it.
+///
+/// The shell runs `-c command`, so it exits with the command and the normal
+/// `handle_shell_events` reaping removes the session. That is what keeps a GUI
+/// launcher such as `xdg-open` from blocking the browser the way
+/// `shell_process` does: the browser never waits for the child.
+///
+/// The tab's active shell is only filled when it is empty. `B` must keep
+/// returning to the user's interactive shell, not to this short-lived one.
+pub fn run_in_background_shell(app: &mut App, command: &str) -> AppResult<()> {
+    let program = default_shell(app)?;
+    let tab_id = app.tab_list.current_tab().id;
+    let cwd = app.path.to_owned();
+    let graphics = graphics_support(app);
+
+    let id = app.shell_sessions.open_command(
+        tab_id,
+        &program,
+        &["-c", command],
+        &cwd,
+        graphics,
+        ShellOrigin::Browser,
+    )?;
+
+    let tab = app.tab_list.current_tab_mut();
+    tab.shells.push(id);
+
+    if tab.active_shell.is_none() {
+        tab.active_shell = Some(id);
+    }
+
+    Ok(())
+}
+
 /// Attach the shell which the current tab used last.
 ///
 /// `Tab::active_shell` follows every attach, so going back to the shell which

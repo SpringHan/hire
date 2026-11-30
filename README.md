@@ -53,6 +53,7 @@ gui_commands = ["lazygit", "vim"]
 
 # Program to open text files with, such as vim, cat, bat, etc.
 # Files which are not text (pictures, PDFs, archives, …) are opened with `xdg-open`.
+# `o` (`xdg_open`) uses `xdg-open` for a text file too, e.g. an HTML page.
 file_read_program = "vim"
 
 # Command of a GUI program to open the output file/directory, such as xdg-open/emacs.
@@ -307,6 +308,7 @@ Removing a tab kills the shell sessions mounted on it, so whenever a mounted she
 `spawn_shell` (default `S`) opens a shell that hire owns and shows it in the current tab. The shell is a real PTY session: it keeps running after it is detached, and one tab can hold several of them (like tmux windows).
 
 - `S` — create a new shell on the current tab and attach it.
+- `o` (`xdg_open`) and `l` on a non-text file open it with `xdg-open` in a **background** shell mounted on the current tab: the browser stays usable, and that shell disappears by itself when `xdg-open` exits. `o` uses `xdg-open` even for a text file (for example an HTML page), while `l` sends text files to `file_read_program`.
 - `T` (`shell_menu`) — list the shells which can be attached: the current tab's shells first (their numbers are unchanged, starting at `0`), then the shells of the other tabs grouped under `Tab N`. Digits attach one, `n` creates a new shell on the current tab, `x` followed by a number kills one, and `D` kills every shell of the current tab (the tab stays open; press `y` to confirm). `x` and `D` only ever touch the current tab.
 - Attaching a shell of another tab **borrows** it: hire switches to that tab internally (the title bar shows it while the shell is in front) and, on detach, refreshes the shell's own tab and then returns you to the tab you were on. So `C-s d` puts you back where you started. The prefix commands keep working on the shell's own tab (`C-s c` opens there, `C-s n/p` cycle its shells), because that is the tab the view belongs to.
 - `B` (`attach_shell`) — go straight back to the shell this tab used last, without opening the shell menu. The tab remembers the shell which was attached last (`Tab::active_shell`), however it was chosen (`S`, the menu, `C-s n`/`C-s p` or `C-s <number>`), so it follows you across detach/attach. On a tab without a shell, `B` borrows the shell of another tab which was attached most recently, with the same "refresh and return" behaviour; an error is shown only when no other tab has a shell either.

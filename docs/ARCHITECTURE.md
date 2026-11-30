@@ -430,7 +430,7 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 | File | Purpose |
 | --- | --- |
 | `command/mod.rs` | Wires the submodules and re-exports `cmds::*` and `AppCommand`. |
-| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
+| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `XdgOpen` for `o`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
 | `command/cmds.rs` | Filesystem commands: `rename_file`, `create_file`, `create_symlink`, `file_exists`. |
 | `command/cmd_utils.rs` | Command-line mode plumbing on `App`/`Block` (enter/set/append/quit/parse, history, expand). |
 
@@ -438,7 +438,8 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 (tab/goto/paste/delete/search/refresh, path history (`PrevPath` / `PathHistory`),
 the text preview (`PreviewSearch`, `PreviewScrollPage(bool)`,
 `PreviewScrollLine(bool)`, `PreviewScrollColumn(bool)`), edit mode, navi index,
-shell commands, `shell_command` from the keymap, etc.).
+shell commands, `shell_command` from the keymap, `XdgOpen` (`xdg_open`, the
+browser's `o`), etc.).
 `from_str` parses the `run = "…"` value of a keymap entry; the preview commands
 are `preview_search`, `preview_scroll_page next|prev`,
 `preview_scroll_line next|prev` and `preview_scroll_column next|prev` (the
@@ -570,14 +571,14 @@ early-returns an `anyhow`-backed error.
 | `key_event/paste_operation.rs` | Paste menu (move/copy/symlink), paste engine, origin removal; a copy or a symlink keeps the marked files for the next paste while a move clears them. |
 | `key_event/shell/mod.rs` | Module wiring; `cmdline_shell` (prefill `:!<shell>`) and re-exports for the session API. |
 | `key_event/shell/types.rs` | `CommandStr` (`Str` as written, `Quoted` shell-quoted, `SelectedItem`), `ShellCommand` (one-shot foreground commands), `$.` substitution and `shell_quote`. |
-| `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else with `xdg-open`), working-dir cache. `shell_process` and `fetch_output` pop the enhanced keyboard flags before the foreground program owns the screen and push them back after; `fetch_output` also restores raw mode and the alternate screen when the spawn or the wait fails. |
+| `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else — or text when `xdg_open` is forced — with `xdg-open` in a background shell), working-dir cache. `shell_process` and `fetch_output` pop the enhanced keyboard flags before the foreground program owns the screen and push them back after; `fetch_output` also restores raw mode and the alternate screen when the spawn or the wait fails. |
 | `key_event/shell/graphics.rs` | `GraphicsSupport`, `GraphicsFilter`: splits kitty graphics APC sequences out of the shell output, answers the child's terminal queries (device attributes, cell/text-area size, status, and always the `CSI 6n` cursor report) and forwards placeholder image transmissions to the real terminal. `TextScreen` is the contract with the parser; the text is fed query by query so a report reflects the cursor position at the query. |
 | `key_event/shell/emulation.rs` | `Hvp`: the escape sequences `vt100` does not implement, translated before they reach the parser. Today `CSI f` (HVP) becomes `CSI H` (CUP); programs which cannot read the terminal size otherwise move the cursor to the bottom right with HVP and ask for its position (`gh`'s prompts do). The state survives across reads, so a sequence split between two reads is still translated. |
 | `key_event/shell/pty.rs` | `PtyProcess`: spawn in a PTY (with the pixel size derived from the cell size), reader thread parsing into the shared `vt100` screen through the graphics filter (which also applies the emulation fixes), write, resize, kill + reap, and `foreground_pid` (the terminal's current foreground process group). |
 | `key_event/shell/session.rs` | `ShellMeta`, `ShellOrigin`, `ClosedShell`, `ShellSession`, `ShellSessions`: the per-tab shell registry. `display_title` names the program running in the session (its foreground process), falling back to the shell program; `closed_state` captures the origin and whether the shell was alive while the user was in the browser (read before `close` drops the session), and `mark_returned_to_browser` sets that flag on every running session when the view detaches; `drain_graphics` hands the reader threads' graphics events to the main loop. |
 | `key_event/shell/input.rs` | `KeySpec` (key + modifiers parsed from `C-s`/`M-u`/`PageUp`/…), `ShellPrefix` (built on `KeySpec`), `encode_key` (`KeyEvent` → terminal bytes) and `encode_paste`; `KeySpec::matches` treats an uppercase event with and without SHIFT as the same key, because `REPORT_ALTERNATE_KEYS` drops the SHIFT bit. |
 | `key_event/shell/mouse.rs` | `encode_mouse`: `MouseEvent` → the child's mouse protocol mode/encoding (SGR, X10/Default, UTF-8), wheel included (only `Shift`+wheel and the scroll mode keep it for hire). |
-| `key_event/shell/view.rs` | Attach/detach/open/switch one shell (`attach` switches to the shell's tab when it belongs to another one and remembers `shell_return_tab`; `attach_active` handles `attach_shell`, including the most-recent-shell fallback; `attach_pinned` handles the pin; `open_shell` records the caller's `ShellOrigin`), the attached-view key state machine (`C-s x` kill, `C-s D` kill every shell of the tab, `C-s o` kill every other shell and keep the attached one, `C-s t` shell menu, `C-s *` pin, `C-s b` attach the pin, `C-s [` scroll mode, the `y/N` answer to `shell_pending_browser`), exit cleanup, numbered selection, `leave_closed_shell` (where the view goes once a shell is gone), `App::forget_shell` (drop the pin/menu origin of a removed shell), `App::leave_shell_menu` (restore the shell the menu was opened from), `App::close_tab_shells` (the one place which clears a tab's shells) and `App::close_other_shells` (keep one shell of a tab), `graphics_support` and `App::handle_shell_graphics`; `detach` marks `returned_to_browser` on every running shell, re-reads the current directory (`refresh_after_shell`) and, for a borrowed shell, refreshes the shell's tab and returns to `shell_return_tab`. Mouse handling forwards the wheel to the child by default (only `Shift`+wheel or the scroll mode scrolls hire's history), and `outer_mouse_mode` keeps the terminal's native selection when no one needs the mouse. |
+| `key_event/shell/view.rs` | Attach/detach/open/switch one shell (`attach` switches to the shell's tab when it belongs to another one and remembers `shell_return_tab`; `attach_active` handles `attach_shell`, including the most-recent-shell fallback; `attach_pinned` handles the pin; `open_shell` records the caller's `ShellOrigin`; `run_in_background_shell` mounts a short-lived `-c` command session without attaching it), the attached-view key state machine (`C-s x` kill, `C-s D` kill every shell of the tab, `C-s o` kill every other shell and keep the attached one, `C-s t` shell menu, `C-s *` pin, `C-s b` attach the pin, `C-s [` scroll mode, the `y/N` answer to `shell_pending_browser`), exit cleanup, numbered selection, `leave_closed_shell` (where the view goes once a shell is gone), `App::forget_shell` (drop the pin/menu origin of a removed shell), `App::leave_shell_menu` (restore the shell the menu was opened from), `App::close_tab_shells` (the one place which clears a tab's shells) and `App::close_other_shells` (keep one shell of a tab), `graphics_support` and `App::handle_shell_graphics`; `detach` marks `returned_to_browser` on every running shell, re-reads the current directory (`refresh_after_shell`) and, for a borrowed shell, refreshes the shell's tab and returns to `shell_return_tab`. Mouse handling forwards the wheel to the child by default (only `Shift`+wheel or the scroll mode scrolls hire's history), and `outer_mouse_mode` keeps the terminal's native selection when no one needs the mouse. |
 | `key_event/shell/scroll.rs` | The shell scrollback: `ScrollCommand` (parsed from `keymap.toml`), `enter`/`leave`/`apply`, `handle_wheel`; it only moves `vt100`'s scrollback offset and keeps `shell_scroll_mode` in sync with it (any history above the viewport keeps the mode, the bottom leaves it). |
 | `key_event/shell/menu.rs` | The shell menu (`shell_menu` from the browser, `C-s t` from the view), a picker: `generate_menu` lists the current tab's shells first and then the shells of the other tabs (`menu_entries`) under non-selectable section headings, and the shell number being typed reverses its entry's key; digits attach any of them (a shell of another tab is borrowed), `n` creates on the current tab (`menu_origin`: a shell of the view when the menu was opened with `C-s t`, of the browser otherwise), `x` + digits and `D` only touch the current tab; `D` asks before clearing every shell of the tab; the shell the menu was opened from is remembered in `App.shell_menu_origin` and shown as `[pinned]` for the pinned shell. |
 | `key_event/simple_operations.rs` | Print full path, write output file / run GUI open command (popping the enhanced keyboard flags around `execute_command`), jump to stored path. |
@@ -619,7 +620,10 @@ early-returns an `anyhow`-backed error.
   file list's matches. `AppCommand::ReloadConfig`
   calls `config::load_config`, which re-reads the three config files (the
   returned errors are shown in the command line). `AppCommand::Shell` calls
-  `shell::open_shell` (a mounted, attachable session); `AppCommand::ShellMenu`
+  `shell::open_shell` (a mounted, attachable session); `AppCommand::XdgOpen`
+  calls `shell::open_file_in_shell` with `xdg_open = true` for the selected
+  file, so `o` opens an HTML page in the browser instead of the editor and
+  ignores a directory (which `l` still enters); `AppCommand::ShellMenu`
   opens the shell menu; `AppCommand::ShellAttach` calls
   `shell::attach_active`, which attaches the shell remembered by the current
   tab (`Tab.active_shell`) or, when the tab has none, the most recently
@@ -747,8 +751,18 @@ is dropped. `fetch_output` uses the same guard, so `Ctrl-C` cancels `fzf` or the
 search script instead of ending hire.
 
 `open_file_in_shell` picks the program with the same `is_text_file` probe the
-preview uses: text files go to `file_read_program`, everything else to
-`xdg-open`. `fetch_output` captures stdout;
+preview uses: text files go to `file_read_program` through `shell_process`,
+everything else to `xdg-open`. Its `xdg_open` argument forces `xdg-open` for a
+text file too, which is what the browser's `o` (`XdgOpen`) uses: an HTML page
+must reach the browser, not the editor.
+
+`xdg-open` is not run through `shell_process`: that waits for the program, and
+a desktop launcher can take long enough to freeze the browser. It is started by
+`run_in_background_shell` (in `view.rs`) as `default_shell -c "xdg-open …"` in
+a session mounted on the current tab but not attached. The session exits with
+the command and the normal `handle_shell_events` reaping closes and removes it,
+so nothing is left behind; the tab's active shell is not overwritten, so `B`
+still returns to the interactive shell. `fetch_output` captures stdout;
 `execute_command` appends the target path and clears the screen once the
 command exits, since the command runs on hire's own terminal (in raw mode and
 inside the alternate screen) and whatever it printed would stay on the browser
@@ -759,8 +773,12 @@ serves `--working-directory` and the state-line indicator.
 
 *Mounted sessions.* `view.rs`'s `open_shell` spawns `default_shell` into the
 `ShellSessions` registry (`session.rs`), pushes the id onto
-`Tab.shells` and attaches it. `attach`/`detach` flip `Block::Shell` and
-`Tab.active_shell`; the session keeps running while detached. An attached shell
+`Tab.shells` and attaches it. `run_in_background_shell` mounts a command shell
+(`default_shell -c <command>`) without attaching it; it fills `active_shell`
+only when the tab has none, and the session removes itself on exit. That path
+is used by `xdg-open`, so the browser never waits for a GUI launcher.
+`attach`/`detach` flip `Block::Shell` and `Tab.active_shell`; the session keeps
+running while detached. An attached shell
 always belongs to the current tab: attaching one which belongs to another tab
 (a digit in the shell menu, or `B`'s fallback) switches to that tab through
 `tab::switch_to_tab` and stores the tab the user came from in
@@ -1485,7 +1503,11 @@ entry drop them),
 (the foreground/title lookup),
 `key_event::shell::session::test_cursor_position_query_is_answered` (a
 `printf '\033[5;9H\033[6n'` run in a real `/bin/sh` session gets `CSI 5;9R`
-back through the reader thread), `key_event::shell::graphics::test::*` (the
+back through the reader thread),
+`key_event::shell::session::test_command_shell_reports_its_exit` (a
+`/bin/sh -c 'exit 0'` session reports its id through the exit channel, so a
+background `xdg-open` is cleaned up without being closed),
+`key_event::shell::graphics::test::*` (the
 kitty queries and the cursor report, including a report split between two reads
 and one which must ignore the bytes after the query),
 `key_event::shell::emulation::test::*` (`CSI f` → `CSI H`, split sequences and
@@ -1506,7 +1528,8 @@ cannot be parsed), `command::types::test::test_reload_config_command`
 (`reload_config` parses to `AppCommand::ReloadConfig`) and
 `test_enter_command_line_command` (`enter_command_line` parses to
 `AppCommand::EnterCommandLine`), `test_output_path_command` (`output_path`
-parses to `AppCommand::OutputPath`), `test_edit_append_filename_command`
+parses to `AppCommand::OutputPath`), `test_xdg_open_command` (`xdg_open`
+parses to `AppCommand::XdgOpen`), `test_edit_append_filename_command`
 (`edit_append_filename` parses to `AppCommand::EditAppendFsName`),
 `test_preview_commands` (`preview_search` and the `next`/`prev` forms of the
 three preview scroll commands parse, and the argument is required),

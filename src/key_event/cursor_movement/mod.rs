@@ -69,7 +69,8 @@ pub fn directory_movement(
                     super::shell::open_file_in_shell(
                         app,
                         terminal,
-                        app.current_path().join(&selected_file.name)
+                        app.current_path().join(&selected_file.name),
+                        false
                     )?;
 
                     return Ok(())
@@ -93,7 +94,8 @@ pub fn directory_movement(
                     super::shell::open_file_in_shell(
                         app,
                         terminal,
-                        app.current_path().join(&selected_file.name)
+                        app.current_path().join(&selected_file.name),
+                        false
                     )?;
                     return Ok(())
                 }

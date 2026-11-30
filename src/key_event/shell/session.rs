@@ -189,7 +189,7 @@ impl ShellSessions {
         }
     }
 
-    /// Spawn a new shell and return its id.
+    /// Spawn a new interactive shell and return its id.
     ///
     /// `graphics` also sets the PTY's pixel size, so programs which ask about
     /// image support scale correctly; `origin` drives the later cleanup.
@@ -197,6 +197,24 @@ impl ShellSessions {
         &mut self,
         tab: TabId,
         program: &str,
+        cwd: &Path,
+        graphics: GraphicsSupport,
+        origin: ShellOrigin,
+    ) -> AppResult<ShellId>
+    {
+        self.open_command(tab, program, &[], cwd, graphics, origin)
+    }
+
+    /// Spawn `program` with `args` and return its id.
+    ///
+    /// A command shell (`sh -c …`) exits as soon as the command does, so the
+    /// normal exit reaping removes it without the user closing anything. That
+    /// is how a GUI launcher such as `xdg-open` runs without blocking hire.
+    pub fn open_command(
+        &mut self,
+        tab: TabId,
+        program: &str,
+        args: &[&str],
         cwd: &Path,
         graphics: GraphicsSupport,
         origin: ShellOrigin,
@@ -215,6 +233,7 @@ impl ShellSessions {
         let cell = graphics.cell;
         let pty = PtyProcess::spawn(
             program,
+            args,
             cwd,
             PtySize {
                 rows: DEFAULT_PTY_ROWS,
@@ -368,6 +387,42 @@ mod test {
         }
 
         assert_eq!(title, "sleep");
+    }
+
+    /// A `-c` shell exits with its command and reports the id, which is what
+    /// lets a background `xdg-open` be removed without the user closing it.
+    #[test]
+    fn test_command_shell_reports_its_exit() {
+        if !Path::new("/bin/sh").exists() {
+            return
+        }
+
+        let mut sessions = ShellSessions::new();
+        let id = sessions
+            .open_command(
+                TabId(0),
+                "/bin/sh",
+                &["-c", "exit 0"],
+                Path::new("/"),
+                GraphicsSupport::disabled(),
+                ShellOrigin::Browser,
+            )
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            if sessions.drain_exits().contains(&id) {
+                break
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "the command shell did not report its exit"
+            );
+
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// A program which asks the terminal where the cursor is gets an answer,

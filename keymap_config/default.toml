@@ -64,6 +64,7 @@ keymap = [
     { key = "Z", run = "sudo_session"               },  # Open a root hire with the same tabs
     { key = "!", run = "cmdline_shell"              },  # Open shell command prompt in command line
     { key = "L", run = "shell_command true lazygit" },  # Run lazygit (with refresh)
+    { key = "o", run = "xdg_open"                   },  # Open the selected file with `xdg-open`
 
     # File name modify
     { key = "a", run = "append_filename name"      },  # Append to filename

@@ -33,6 +33,10 @@ pub enum AppCommand {
     GotoBottom,
     HideOrShow,
     OutputFile,
+
+    /// Open the selected file with `xdg-open`, even when it is text.
+    XdgOpen,
+
     /// Write the current directory instead of the selected file. It has no
     /// default binding; a keymap entry can provide one for terminals which
     /// cannot report `Shift-Enter`.
@@ -155,6 +159,7 @@ impl AppCommand {
             "mark_expand"       => Self::MarkExpand,
             "output_file"       => Self::OutputFile,
             "output_path"       => Self::OutputPath,
+            "xdg_open"          => Self::XdgOpen,
             "path_history"      => Self::PathHistory,
             "sudo_session"      => Self::SudoSession,
             "full_path"         => Self::PrintFullPath,
@@ -288,6 +293,15 @@ mod test {
         assert!(matches!(
             AppCommand::from_str("output_path").unwrap(),
             AppCommand::OutputPath
+        ));
+    }
+
+    /// The shipped keymaps bind `o` to this command.
+    #[test]
+    fn test_xdg_open_command() {
+        assert!(matches!(
+            AppCommand::from_str("xdg_open").unwrap(),
+            AppCommand::XdgOpen
         ));
     }
 

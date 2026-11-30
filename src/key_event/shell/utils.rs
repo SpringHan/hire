@@ -21,7 +21,7 @@ use crate::{app::App, error::AppResult};
 use crate::config::{Config, ConfigValue};
 use crate::utils::is_text_file;
 
-use super::{CommandStr, ShellCommand};
+use super::{shell_quote, CommandStr, ShellCommand};
 
 /// The shell program used for new shell sessions and one-shot shells.
 pub fn default_shell(app: &App) -> AppResult<String> {
@@ -260,7 +260,8 @@ pub fn execute_command<P: AsRef<Path>>(
 pub fn open_file_in_shell<P>(
     app: &mut App,
     terminal: &mut DefaultTerminal,
-    file: P
+    file: P,
+    xdg_open: bool
 ) -> AppResult<()>
 where P: AsRef<Path>
 {
@@ -268,18 +269,30 @@ where P: AsRef<Path>
 
     // A text file goes to the configured editor. Anything else (pictures,
     // PDFs, archives, …) is handed to the desktop's default handler, which is
-    // what the preview shows for it.
-    let (program, refresh) = if is_text_file(file_path) {
-        if let ConfigValue::String(_str) = Config::get_value(
-            &app.config,
-            "file_read_program"
-        ) {
-            (_str.as_ref().to_owned(), true)
-        } else {
-            panic!("Unknown error occurred at open_file_in_shell fn in utils.rs!")
-        }
+    // what the preview shows for it. `xdg_open` forces that handler for a text
+    // file too: `o` on an HTML page must open the browser, not the editor.
+    //
+    // The handler runs in a background shell instead of `shell_process`:
+    // `xdg-open` returns only after the desktop launcher did its work, and
+    // waiting for it would freeze the browser. The session exits with the
+    // command and is reaped by `handle_shell_events`.
+    if xdg_open || !is_text_file(file_path) {
+        let Some(path) = file_path.to_str() else {
+            rt_error!("The selected file path is not valid UTF-8")
+        };
+
+        let command = format!("xdg-open {}", shell_quote(path));
+
+        return super::run_in_background_shell(app, &command)
+    }
+
+    let program = if let ConfigValue::String(_str) = Config::get_value(
+        &app.config,
+        "file_read_program"
+    ) {
+        _str.as_ref().to_owned()
     } else {
-        (String::from("xdg-open"), false)
+        panic!("Unknown error occurred at open_file_in_shell fn in utils.rs!")
     };
 
     shell_process(
@@ -293,7 +306,7 @@ where P: AsRef<Path>
                 CommandStr::Quoted(file_path.to_str().unwrap())
             ]
         ),
-        refresh
+        true
     )?;
 
     Ok(())

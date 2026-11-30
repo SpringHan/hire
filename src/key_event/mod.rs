@@ -603,6 +603,20 @@ impl AppCommand {
 
             AppCommand::Shell => shell::open_shell(app, shell::ShellOrigin::Browser)?,
 
+            // `o` is the explicit "open with the desktop handler": it must
+            // not fall back to the editor for an HTML file. A directory is
+            // still entered with `l`, so it is ignored here.
+            AppCommand::XdgOpen => {
+                let selected = app
+                    .get_file_saver()
+                    .map(|file| (file.is_dir, file.name.to_owned()));
+
+                if let Some((false, name)) = selected {
+                    let path = app.current_path().join(name);
+                    shell::open_file_in_shell(app, terminal, path, true)?;
+                }
+            },
+
             AppCommand::ItemMove(direction) => directory_movement(
                 direction,
                 app,

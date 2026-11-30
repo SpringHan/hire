@@ -33,13 +33,14 @@ pub struct PtyProcess {
 }
 
 impl PtyProcess {
-    /// Spawn `program` in a new PTY.
+    /// Spawn `program` with `args` in a new PTY.
     ///
     /// The reader thread parses the output into `screen`, splits kitty image
     /// sequences off for `graphics`, and sends the shell id through `exited`
     /// when the slave side is closed.
     pub fn spawn(
         program: &str,
+        args: &[&str],
         cwd: &Path,
         size: PtySize,
         screen: Arc<Mutex<vt100::Parser>>,
@@ -62,6 +63,7 @@ impl PtyProcess {
             .map_err(|err| anyhow!("Cannot open a pty: {err}"))?;
 
         let mut command = CommandBuilder::new(program);
+        command.args(args);
         command.cwd(cwd);
 
         let child = pair
