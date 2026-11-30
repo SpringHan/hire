@@ -261,9 +261,11 @@ Key behaviors:
 
 `Shift-Enter` is only distinguishable while `quit_after_output` is on: hire then
 enables the terminal's enhanced keyboard mode
-(`REPORT_ALL_KEYS_AS_ESCAPE_CODES`) and disables it when the mode is turned off
-or hire exits. On a terminal which does not support that mode, bind the
-`output_path` command instead; it has no default key:
+(`REPORT_ALL_KEYS_AS_ESCAPE_CODES` and `REPORT_ALTERNATE_KEYS`) and disables it
+when the mode is turned off or hire exits. A program hire hands the terminal to
+(fzf, lazygit, sudo, a one-shot command) runs in the normal mode; hire restores
+the enhanced mode afterwards. On a terminal which does not support that mode,
+bind the `output_path` command instead; it has no default key:
 
 ```toml
 { key = "x", run = "output_path" },  # write the current directory

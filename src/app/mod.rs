@@ -308,7 +308,9 @@ impl<'a> App<'a> {
     /// Push or pop the terminal's enhanced keyboard mode.
     ///
     /// `REPORT_ALL_KEYS_AS_ESCAPE_CODES` is needed to tell `Shift-Enter` from
-    /// `Enter`, but it changes the encoding of every key. It therefore follows
+    /// `Enter`; `REPORT_ALTERNATE_KEYS` turns a shifted key back into its
+    /// shifted character (`!`, `R`) instead of the base character plus SHIFT.
+    /// The mode changes the encoding of every key, so it follows
     /// `quit_after_output`, and a user on a terminal which ignores it can bind
     /// `output_path` instead. Support is not probed: the query blocks for up to
     /// two seconds on terminals that do not answer, while an unsupported
@@ -323,6 +325,7 @@ impl<'a> App<'a> {
                 io::stdout(),
                 PushKeyboardEnhancementFlags(
                     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
                         | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
                 )
             )?;

@@ -91,7 +91,21 @@ impl KeySpec {
     }
 
     pub fn matches(&self, event: &KeyEvent) -> bool {
-        event.code == self.code && event.modifiers == self.modifiers
+        if event.code != self.code {
+            return false
+        }
+
+        // `REPORT_ALTERNATE_KEYS` makes an uppercase key arrive as `Char('G')`
+        // without SHIFT, while a legacy terminal reports SHIFT; a spec such as
+        // `G` implies either.
+        let mut modifiers = event.modifiers;
+        if let KeyCode::Char(c) = event.code
+            && c.is_uppercase()
+        {
+            modifiers.insert(KeyModifiers::SHIFT);
+        }
+
+        modifiers == self.modifiers
     }
 
     /// The spec in the short form the status line shows, e.g. `M-u`, `PgUp`.
@@ -341,6 +355,8 @@ mod tests {
         // An uppercase spec carries the SHIFT the terminal reports.
         let shift_g = KeySpec::parse("G").unwrap();
         assert!(shift_g.matches(&key(KeyCode::Char('G'), KeyModifiers::SHIFT)));
+        // With alternate-key reporting the same key has no SHIFT bit.
+        assert!(shift_g.matches(&key(KeyCode::Char('G'), KeyModifiers::empty())));
         assert!(!shift_g.matches(&key(KeyCode::Char('g'), KeyModifiers::empty())));
         assert_eq!(shift_g.label(), "G");
 

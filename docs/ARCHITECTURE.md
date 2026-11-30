@@ -242,12 +242,18 @@ Responsibilities:
   mouse coordinates).
 - Terminal keyboard mode: `keyboard_enhanced` records whether
   `set_keyboard_enhancement` pushed the flags; the method pushes
-  `DISAMBIGUATE_ESCAPE_CODES | REPORT_ALL_KEYS_AS_ESCAPE_CODES` (the latter is
-  needed to tell `Shift-Enter` from `Enter`) when enabled and pops one level
-  otherwise. It follows `quit_after_output`, so ordinary typing keeps the
-  legacy encoding. Support is not probed: the query can block for two seconds
-  on terminals which do not answer, and an unsupported terminal ignores the
-  push.
+  `DISAMBIGUATE_ESCAPE_CODES | REPORT_ALTERNATE_KEYS |
+  REPORT_ALL_KEYS_AS_ESCAPE_CODES` when enabled and pops one level otherwise.
+  `REPORT_ALL_KEYS_AS_ESCAPE_CODES` is needed to tell `Shift-Enter` from
+  `Enter`; `REPORT_ALTERNATE_KEYS` makes a shifted key arrive as its shifted
+  character (`!`, `R`) instead of the base key plus SHIFT. It follows
+  `quit_after_output`, so ordinary typing keeps the legacy encoding. Support is
+  not probed: the query can block for two seconds on terminals which do not
+  answer, and an unsupported terminal ignores the push. Before a foreground
+  program owns the screen (`fetch_output`, `shell_process`, `run_in_terminal`,
+  the GUI `execute_command`), the flags are popped and pushed again afterwards:
+  programs such as fzf and the sudo child hire reuse the alternate screen and
+  would otherwise receive every key as `CSI u`.
 - File-list lifecycle: `init_all_files`, `init_parent_files`,
   `init_current_files`, `init_child_files`, `read_files`, `refresh_parent_item`,
   `refresh_current_item`, `refresh_child_item`, `refresh_select_item`,
@@ -560,18 +566,18 @@ early-returns an `anyhow`-backed error.
 | `key_event/paste_operation.rs` | Paste menu (move/copy/symlink), paste engine, origin removal; a copy or a symlink keeps the marked files for the next paste while a move clears them. |
 | `key_event/shell/mod.rs` | Module wiring; `cmdline_shell` (prefill `:!<shell>`) and re-exports for the session API. |
 | `key_event/shell/types.rs` | `CommandStr` (`Str` as written, `Quoted` shell-quoted, `SelectedItem`), `ShellCommand` (one-shot foreground commands), `$.` substitution and `shell_quote`. |
-| `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else with `xdg-open`), working-dir cache. |
+| `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else with `xdg-open`), working-dir cache. `shell_process` and `fetch_output` pop the enhanced keyboard flags before the foreground program owns the screen and push them back after; `fetch_output` also restores raw mode and the alternate screen when the spawn or the wait fails. |
 | `key_event/shell/graphics.rs` | `GraphicsSupport`, `GraphicsFilter`: splits kitty graphics APC sequences out of the shell output, answers the child's terminal queries (device attributes, cell/text-area size, status, and always the `CSI 6n` cursor report) and forwards placeholder image transmissions to the real terminal. `TextScreen` is the contract with the parser; the text is fed query by query so a report reflects the cursor position at the query. |
 | `key_event/shell/emulation.rs` | `Hvp`: the escape sequences `vt100` does not implement, translated before they reach the parser. Today `CSI f` (HVP) becomes `CSI H` (CUP); programs which cannot read the terminal size otherwise move the cursor to the bottom right with HVP and ask for its position (`gh`'s prompts do). The state survives across reads, so a sequence split between two reads is still translated. |
 | `key_event/shell/pty.rs` | `PtyProcess`: spawn in a PTY (with the pixel size derived from the cell size), reader thread parsing into the shared `vt100` screen through the graphics filter (which also applies the emulation fixes), write, resize, kill + reap, and `foreground_pid` (the terminal's current foreground process group). |
 | `key_event/shell/session.rs` | `ShellMeta`, `ShellOrigin`, `ClosedShell`, `ShellSession`, `ShellSessions`: the per-tab shell registry. `display_title` names the program running in the session (its foreground process), falling back to the shell program; `closed_state` captures the origin and whether the shell was alive while the user was in the browser (read before `close` drops the session), and `mark_returned_to_browser` sets that flag on every running session when the view detaches; `drain_graphics` hands the reader threads' graphics events to the main loop. |
-| `key_event/shell/input.rs` | `KeySpec` (key + modifiers parsed from `C-s`/`M-u`/`PageUp`/…), `ShellPrefix` (built on `KeySpec`), `encode_key` (`KeyEvent` → terminal bytes) and `encode_paste`. |
+| `key_event/shell/input.rs` | `KeySpec` (key + modifiers parsed from `C-s`/`M-u`/`PageUp`/…), `ShellPrefix` (built on `KeySpec`), `encode_key` (`KeyEvent` → terminal bytes) and `encode_paste`; `KeySpec::matches` treats an uppercase event with and without SHIFT as the same key, because `REPORT_ALTERNATE_KEYS` drops the SHIFT bit. |
 | `key_event/shell/mouse.rs` | `encode_mouse`: `MouseEvent` → the child's mouse protocol mode/encoding (SGR, X10/Default, UTF-8), wheel included (only `Shift`+wheel and the scroll mode keep it for hire). |
 | `key_event/shell/view.rs` | Attach/detach/open/switch one shell (`attach` switches to the shell's tab when it belongs to another one and remembers `shell_return_tab`; `attach_active` handles `attach_shell`, including the most-recent-shell fallback; `attach_pinned` handles the pin; `open_shell` records the caller's `ShellOrigin`), the attached-view key state machine (`C-s x` kill, `C-s D` kill every shell of the tab, `C-s o` kill every other shell and keep the attached one, `C-s t` shell menu, `C-s *` pin, `C-s b` attach the pin, `C-s [` scroll mode, the `y/N` answer to `shell_pending_browser`), exit cleanup, numbered selection, `leave_closed_shell` (where the view goes once a shell is gone), `App::forget_shell` (drop the pin/menu origin of a removed shell), `App::leave_shell_menu` (restore the shell the menu was opened from), `App::close_tab_shells` (the one place which clears a tab's shells) and `App::close_other_shells` (keep one shell of a tab), `graphics_support` and `App::handle_shell_graphics`; `detach` marks `returned_to_browser` on every running shell, re-reads the current directory (`refresh_after_shell`) and, for a borrowed shell, refreshes the shell's tab and returns to `shell_return_tab`. Mouse handling forwards the wheel to the child by default (only `Shift`+wheel or the scroll mode scrolls hire's history), and `outer_mouse_mode` keeps the terminal's native selection when no one needs the mouse. |
 | `key_event/shell/scroll.rs` | The shell scrollback: `ScrollCommand` (parsed from `keymap.toml`), `enter`/`leave`/`apply`, `handle_wheel`; it only moves `vt100`'s scrollback offset and keeps `shell_scroll_mode` in sync with it (any history above the viewport keeps the mode, the bottom leaves it). |
 | `key_event/shell/menu.rs` | The shell menu (`shell_menu` from the browser, `C-s t` from the view), a picker: `generate_menu` lists the current tab's shells first and then the shells of the other tabs (`menu_entries`) under non-selectable section headings, and the shell number being typed reverses its entry's key; digits attach any of them (a shell of another tab is borrowed), `n` creates on the current tab (`menu_origin`: a shell of the view when the menu was opened with `C-s t`, of the browser otherwise), `x` + digits and `D` only touch the current tab; `D` asks before clearing every shell of the tab; the shell the menu was opened from is remembered in `App.shell_menu_origin` and shown as `[pinned]` for the pinned shell. |
-| `key_event/simple_operations.rs` | Print full path, write output file / run GUI open command, jump to stored path. |
-| `key_event/sudo_session.rs` | Root session: tab hand-over, isolated config, `sudo -E` launch and tab restore. |
+| `key_event/simple_operations.rs` | Print full path, write output file / run GUI open command (popping the enhanced keyboard flags around `execute_command`), jump to stored path. |
+| `key_event/sudo_session.rs` | Root session: tab hand-over, isolated config, `sudo -E` launch and tab restore; the enhanced keyboard flags are popped around the child hire, which would otherwise re-enter the alternate screen with hire's `CSI u` mode. |
 | `key_event/switch/mod.rs` | The `SwitchCase` menu framework. |
 | `key_event/switch/traits.rs` | `SwitchStruct` / `SwitchClone` traits, `Clone` for `SwitchCaseData`. |
 | `key_event/tab/mod.rs` | Tab module wiring and restoring stored tab groups. |
@@ -587,9 +593,9 @@ early-returns an `anyhow`-backed error.
   expand). `Enter` in the browser writes the selected file's path to the output
   file while `Shift-Enter` writes the current directory. `Shift-Enter` is
   distinguishable only while `quit_after_output` is on (hire then pushes the
-  terminal's `REPORT_ALL_KEYS_AS_ESCAPE_CODES` mode; see
-  `App::set_keyboard_enhancement`); `AppCommand::OutputPath` writes the
-  directory without a default binding, for terminals which ignore the mode.
+  terminal's `REPORT_ALL_KEYS_AS_ESCAPE_CODES` and `REPORT_ALTERNATE_KEYS`
+  modes; see `App::set_keyboard_enhancement`); `AppCommand::OutputPath` writes
+  the directory without a default binding, for terminals which ignore the mode.
   `Ctrl-b`/`Ctrl-f` scroll the expanded view sideways and only move the
   cursor when nothing is expanded; `Ctrl-p`/`Ctrl-n` page the expanded view.
   Non-control characters go to the active `SwitchCase`, the command line, or
@@ -811,7 +817,8 @@ file's full path in a read-only dialog box), `output_path` (run the configured
 `gui_file_open_cmd` with the selected path or the current directory appended
 when it's set, otherwise write that path to the temp/output file; both honor
 `quit_after_output`; it hands the terminal to `execute_command` so the UI is
-cleared after an external command) and `jump_to_temp_file` (jump to the path stored in that
+cleared after an external command, popping the enhanced keyboard flags around
+it) and `jump_to_temp_file` (jump to the path stored in that
 file; `normalize_target` strips trailing separators so a `/home/` entry becomes
 `/home` before `goto_dir`).
 
@@ -822,10 +829,13 @@ directory, leaves the TUI and runs
 `sudo -E <current_exe> --sudo-session <state> --config-dir <dir>` in the same
 terminal. The new process reads `--sudo-session` at startup
 (`App::apply_session_tabs`) and runs with the temporary config
-(`--config-dir`). Quitting the root instance returns to the original,
-unprivileged one — there is no euid juggling in either process. Mounted shell
-sessions are **not** transferred (they live in the parent process); they keep
-running while the root instance is open and are still mounted when it returns.
+(`--config-dir`). `run_in_terminal` pops the enhanced keyboard flags before
+leaving the alternate screen, because the child hire re-enters it; they are
+pushed again after it returns. Quitting the root instance returns to the
+original, unprivileged one — there is no euid juggling in either process.
+Mounted shell sessions are **not** transferred (they live in the parent
+process); they keep running while the root instance is open and are still
+mounted when it returns.
 
 **`key_event/switch/`** — the generic menu framework. `SwitchCase::new(app,
 handler, presentation, title, body, data)` installs a function pointer plus
@@ -1475,7 +1485,8 @@ cross-tab fallback, the four close rules — browser shell, shell shell, the
 `y/N` question and the single-shell tab — and a real `exit` going through
 `handle_shell_events`), `key_event::shell::scroll::test::*`
 (scrolling, paging, top/bottom, wheel, leaving at the bottom),
-`key_event::shell::input::test::*` (`KeySpec` parsing/labels, `shell_prefix`),
+`key_event::shell::input::test::*` (`KeySpec` parsing/labels, matching an
+uppercase key with or without SHIFT, `shell_prefix`),
 `config::keymap::test::*` (the default scroll bindings, the `keymap.toml`
 sections, the shipped presets loading cleanly, and a broken entry or a missing
 `keymap` array being reported without stopping the other entries),

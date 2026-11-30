@@ -59,7 +59,16 @@ pub fn output_path(
         "gui_file_open_cmd"
     ) {
         if !gui_cmd.is_empty() {
-            execute_command(terminal, gui_cmd.as_ref(), &output)?;
+            // The GUI command inherits hire's alternate screen; keep it out of
+            // the enhanced keyboard mode.
+            let gui_cmd = gui_cmd.to_string();
+            let enhanced = app.keyboard_enhanced;
+            app.set_keyboard_enhancement(false)?;
+
+            let result = execute_command(terminal, &gui_cmd, &output);
+
+            app.set_keyboard_enhancement(enhanced)?;
+            result?;
 
             if app.quit_after_output {
                 app.quit_now = true;

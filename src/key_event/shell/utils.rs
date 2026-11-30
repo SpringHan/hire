@@ -124,30 +124,42 @@ pub fn shell_process(
 
     process.current_dir(&app.path);
 
+    // The program sees hire's alternate screen; pop the keyboard flags first
+    // or it receives `CSI u` for every key (the same as fzf in `fetch_output`).
+    let enhanced = app.keyboard_enhanced;
+    app.set_keyboard_enhancement(false)?;
+
     disable_raw_mode()?;
     execute!(stdout(), LeaveAlternateScreen, Show)?;
 
-    // The program is in hire's process group, so the terminal sends its
-    // `Ctrl-C` to hire too. Ignore it here (after the spawn, so the program
-    // itself keeps the signal) until the terminal is back in raw mode, where
-    // `Ctrl-C` is a key event instead of a signal.
-    let mut child = process.spawn()?;
-    let interrupts = InterruptGuard::ignore();
-    child.wait()?;
-    enable_raw_mode()?;
-    drop(interrupts);
+    let mut result = (|| -> AppResult<()> {
+        // The program is in hire's process group, so the terminal sends its
+        // `Ctrl-C` to hire too. Ignore it here (after the spawn, so the program
+        // itself keeps the signal) until the terminal is back in raw mode, where
+        // `Ctrl-C` is a key event instead of a signal.
+        let mut child = process.spawn()?;
+        let interrupts = InterruptGuard::ignore();
+        child.wait()?;
+        drop(interrupts);
+        Ok(())
+    })();
 
-    if wait_for_press {
+    enable_raw_mode()?;
+
+    if result.is_ok() && wait_for_press {
         println!("Press any key to continue");
-        loop {
-            if poll(std::time::Duration::from_millis(200))? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press {
-                        break;
+        result = (|| -> AppResult<()> {
+            loop {
+                if poll(std::time::Duration::from_millis(200))? {
+                    if let Event::Key(key) = event::read()? {
+                        if key.kind == KeyEventKind::Press {
+                            break
+                        }
                     }
                 }
             }
-        }
+            Ok(())
+        })();
     }
 
     // The command ran on the real screen and its output is still there. Clear
@@ -157,6 +169,10 @@ pub fn shell_process(
 
     execute!(stdout(), EnterAlternateScreen, Hide)?;
     terminal.clear()?;
+
+    app.set_keyboard_enhancement(enhanced)?;
+
+    result?;
 
     if refresh {
         app.goto_dir(app.current_path(), Some(app.hide_files))?;
@@ -170,36 +186,46 @@ pub fn shell_process(
 }
 
 /// Run `command` and return its stdout.
-pub fn fetch_output<P: AsRef<Path>>(
+pub fn fetch_output(
+    app: &mut App,
     terminal: &mut DefaultTerminal,
-    current_path: P,
     command: ShellCommand
-) -> anyhow::Result<String>
+) -> AppResult<String>
 {
     let ShellCommand::Command(_, mut args) = command;
     let program: &str = args.remove(0).into();
     let mut _command = Command::new(program);
 
-    _command.current_dir(current_path).stdout(Stdio::piped());
+    _command.current_dir(&app.path).stdout(Stdio::piped());
     _command.args(CommandStr::str_vec(args));
 
+    // The program runs on the alternate screen (fzf does), whose keyboard
+    // flags hire pushed; pop them or every key reaches the program as `CSI u`.
+    let enhanced = app.keyboard_enhanced;
+    app.set_keyboard_enhancement(false)?;
 
     disable_raw_mode()?;
     execute!(stdout(), LeaveAlternateScreen, Show)?;
 
-    // Same as in `shell_process`: `Ctrl-C` stops the program (fzf, the search
-    // script, …) instead of hire. The guard is set after the spawn so the
-    // program still receives the signal.
-    let child = _command.spawn()?;
-    let interrupts = InterruptGuard::ignore();
-    let output = child.wait_with_output()?;
-    enable_raw_mode()?;
-    drop(interrupts);
+    let output = (|| -> AppResult<Vec<u8>> {
+        // Same as in `shell_process`: `Ctrl-C` stops the program (fzf, the
+        // search script, …) instead of hire. The guard is set after the spawn
+        // so the program still receives the signal.
+        let child = _command.spawn()?;
+        let interrupts = InterruptGuard::ignore();
+        let output = child.wait_with_output()?;
+        drop(interrupts);
+        Ok(output.stdout)
+    })();
 
+    enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen, Hide)?;
     terminal.clear()?;
 
-    Ok(String::from_utf8(output.stdout)?)
+    app.set_keyboard_enhancement(enhanced)?;
+
+    let output = output?;
+    Ok(String::from_utf8(output).map_err(|err| anyhow::anyhow!(err))?)
 }
 
 /// Run a shell command without taking its output.

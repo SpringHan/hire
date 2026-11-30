@@ -293,7 +293,7 @@ fn launch(
         .arg("--config-dir")
         .arg(session_dir);
 
-    let status = run_in_terminal(terminal, &mut command)?;
+    let status = run_in_terminal(app, terminal, &mut command)?;
 
     if !status.success() {
         rt_error!(format!("The sudo session exited with {status}"))
@@ -310,9 +310,15 @@ fn launch(
 
 /// Run `command` on the normal screen and always restore the TUI afterwards.
 fn run_in_terminal(
+    app: &mut App,
     terminal: &mut DefaultTerminal,
     command: &mut Command
 ) -> AppResult<ExitStatus> {
+    // The child hire re-enters the alternate screen and would inherit hire's
+    // keyboard flags; pop them first and restore them afterwards.
+    let enhanced = app.keyboard_enhanced;
+    app.set_keyboard_enhancement(false)?;
+
     disable_raw_mode()?;
     execute!(stdout(), LeaveAlternateScreen, Show)?;
 
@@ -323,6 +329,8 @@ fn run_in_terminal(
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen, Hide)?;
     terminal.clear()?;
+
+    app.set_keyboard_enhancement(enhanced)?;
 
     Ok(status?)
 }

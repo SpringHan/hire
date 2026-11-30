@@ -13,8 +13,8 @@ pub fn fzf_jump(
 ) -> AppResult<()>
 {
     let mut target = fetch_output(
+        app,
         terminal,
-        &app.path,
         ShellCommand::Command(
             None,
             CommandStr::from_strs(vec!["fzf"])
@@ -66,8 +66,8 @@ pub fn rg_jump(
     );
 
     let target = fetch_output(
+        app,
         terminal,
-        &app.path,
         ShellCommand::Command(
             None,
             CommandStr::from_strs(vec![&script_path])
