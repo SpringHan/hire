@@ -1206,11 +1206,9 @@ mod test {
             _ => panic!("the socket's type is shown as text"),
         };
 
-        // `xdg-mime` names the type; without it the fallback label is used.
-        assert!(
-            label == "inode/socket" || label == "Non Text File",
-            "{label}",
-        );
+        // The type comes from the metadata, so the label is exact and no
+        // `xdg-mime` process is started while the cursor moves.
+        assert_eq!(label, "inode/socket");
 
         fs::remove_dir_all(&dir).unwrap();
     }

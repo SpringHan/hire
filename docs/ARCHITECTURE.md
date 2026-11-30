@@ -262,9 +262,13 @@ Responsibilities:
   `get_file_saver`, `get_file_saver_mut`, `get_directory_mut`, `hide_or_show`.
 - Preview: `set_file_content` (text, or the path handed to the preview thread;
   a socket, a FIFO or a device node is never opened — `open(2)` fails with
-  `ENXIO` on a socket and blocks on a FIFO — its `xdg-mime` type is shown
-  instead) and `apply_preview` (the thread's result, applied only while its
-  path is still the selected file; `selected_file_path` is the check). The
+  `ENXIO` on a socket and blocks on a FIFO — its type label is shown instead).
+  The label of such a file is read from its metadata (`inode/socket`,
+  `inode/fifo`, `inode/chardevice`, `inode/blockdevice`) instead of asking
+  `xdg-mime`: that process spawn on every cursor movement was measurable lag
+  while moving over a socket. `apply_preview` is the thread's result, applied
+  only while its path is still the selected file; `selected_file_path` is the
+  check. The
   thread decides between an image and the file's `xdg-mime` type, so a
   directory's listing can never be covered by a late result and the previous
   file's preview can never be taken for the next one's.
@@ -1060,6 +1064,11 @@ the browser frame underneath.
   ASCII punctuation characters, `_` included).
 - `is_text_file` — whether `read_probe` accepts `path`; `open_file_in_shell`
   uses it to send text to the editor and everything else to the desktop handler.
+- `file_type_label` — the MIME label shown for a file which is not text. A
+  socket, FIFO or device node is named from its metadata by
+  `special_file_label` (`inode/socket` and the other `file --mime-type`
+  labels), without starting `xdg-mime`; every other path falls back to
+  `file_mime` and then to `Non Text File`.
 - `search_indexes` — the indices of the names which contain a query
   (case-insensitively), or of the first name which equals it. It is shared by
   the file search (`FileSaver` names) and the text preview's search (`Text`
@@ -1429,8 +1438,9 @@ explicit value, so `cargo test` works in a bare CI shell. They are
 `app::filesaver::test::test_mode_string` / `test_mode_spans_colour_each_character`
 (the `ls -l` mode characters and their per-character colours, the special bits
 included — no `/bin/sh` or terminal needed),
-`app::test::test_file_content_of_a_socket_is_its_type` (a socket is previewed by
-its type instead of failing with `ENXIO`),
+`app::test::test_file_content_of_a_socket_is_its_type` (a socket is previewed as
+`inode/socket`, read from its metadata instead of failing with `ENXIO` or
+starting `xdg-mime`),
 `app::test::test_file_content_is_syntax_highlighted` (a `.rs` preview is plain
 at first, coloured once the worker answered; a `.txt` one keeps a single default
 style), `app::test::test_stale_highlight_is_dropped` (an answer for another file

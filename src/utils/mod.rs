@@ -170,9 +170,37 @@ pub fn file_mime(path: &Path) -> Option<String> {
     }
 }
 
+/// The `file --mime-type` label of a special file, read from its metadata.
+///
+/// A socket, a FIFO or a device node cannot be opened, so `xdg-mime` would be
+/// started only to name it. That spawn happens on every cursor movement, which
+/// is felt as lag while moving over a socket; the kernel metadata already has
+/// the type.
+fn special_file_label(path: &Path) -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt;
+
+    let file_type = std::fs::metadata(path).ok()?.file_type();
+
+    if file_type.is_socket() {
+        Some("inode/socket")
+    } else if file_type.is_fifo() {
+        Some("inode/fifo")
+    } else if file_type.is_char_device() {
+        Some("inode/chardevice")
+    } else if file_type.is_block_device() {
+        Some("inode/blockdevice")
+    } else {
+        None
+    }
+}
+
 /// What the preview shows for a file which is not text: its MIME type, or the
 /// old label when `xdg-mime` cannot answer.
 pub fn file_type_label(path: &Path) -> String {
+    if let Some(label) = special_file_label(path) {
+        return label.to_owned()
+    }
+
     file_mime(path).unwrap_or_else(|| String::from("Non Text File"))
 }
 
