@@ -26,3 +26,4 @@ This project is a TUI program written in Rust, which is a file manager.
 5. You can get the git repository info, but **never** execute commands that can change git status without my order.
 6. You should add new keybindings into `keymap_config/*.toml` after adding new `AppCommand`.
 7. Keep comments concise and explain why the code does something rather than what it does, so they serve as a record of pitfalls and lessons learned.
+8. When you're trying to compile Rust project, **never** build the debug & release target in the same time.
