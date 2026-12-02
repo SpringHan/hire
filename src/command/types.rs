@@ -96,6 +96,11 @@ pub enum AppCommand {
     /// The command with its arguments, and whether to refresh the file items.
     ShellCommand(Vec<String>, bool),
 
+    /// Run a shell command and open every line of its output as a tab.
+    ///
+    /// The lines are directory paths; invalid output opens no tab at all.
+    OpenPathsWith(Vec<String>),
+
     /// Attach the shell pinned with `C-s *`.
     AttachPinned,
 
@@ -220,6 +225,14 @@ impl AppCommand {
                 Self::ShellCommand(command_vec, refresh)
             },
 
+            "open_paths_with" => {
+                let command_vec = command_slice[1..].into_iter()
+                    .map(|_str| (*_str).to_owned())
+                    .collect::<Vec<_>>();
+
+                Self::OpenPathsWith(command_vec)
+            },
+
             "switch_tab" => {
                 let _str = *option_get!(cmd_arg, command_err);
                 if _str.len() < 1 {
@@ -303,6 +316,20 @@ mod test {
             AppCommand::from_str("xdg_open").unwrap(),
             AppCommand::XdgOpen
         ));
+    }
+
+    /// `open_paths_with` keeps the command words after it, like
+    /// `shell_command`; it ships without a binding.
+    #[test]
+    fn test_open_paths_with_command() {
+        match AppCommand::from_str(
+            "open_paths_with fd -t d . /tmp"
+        ).unwrap() {
+            AppCommand::OpenPathsWith(words) => {
+                assert_eq!(words, ["fd", "-t", "d", ".", "/tmp"]);
+            },
+            _ => panic!("open_paths_with parsed to another command"),
+        }
     }
 
     /// The shipped keymaps bind `:` to this command.

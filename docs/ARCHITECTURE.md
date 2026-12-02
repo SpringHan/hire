@@ -430,7 +430,7 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 | File | Purpose |
 | --- | --- |
 | `command/mod.rs` | Wires the submodules and re-exports `cmds::*` and `AppCommand`. |
-| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `XdgOpen` for `o`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
+| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `XdgOpen` for `o`, `OpenPathsWith` for the keymap's `open_paths_with`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
 | `command/cmds.rs` | Filesystem commands: `rename_file`, `create_file`, `create_symlink`, `file_exists`. |
 | `command/cmd_utils.rs` | Command-line mode plumbing on `App`/`Block` (enter/set/append/quit/parse, history, expand). |
 
@@ -439,7 +439,8 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 the text preview (`PreviewSearch`, `PreviewScrollPage(bool)`,
 `PreviewScrollLine(bool)`, `PreviewScrollColumn(bool)`), edit mode, navi index,
 shell commands, `shell_command` from the keymap, `XdgOpen` (`xdg_open`, the
-browser's `o`), etc.).
+browser's `o`), `OpenPathsWith` (`open_paths_with <command…>`, a tab per output
+line), etc.).
 `from_str` parses the `run = "…"` value of a keymap entry; the preview commands
 are `preview_search`, `preview_scroll_page next|prev`,
 `preview_scroll_line next|prev` and `preview_scroll_column next|prev` (the
@@ -566,12 +567,13 @@ early-returns an `anyhow`-backed error.
 | `key_event/file_search.rs` | Incremental search worker, match navigation. |
 | `key_event/goto_operation.rs` | Bookmark ("goto") menu; persists bookmarks to `auto_config.toml`. |
 | `key_event/interaction.rs` | External tools: `fzf_jump`, `rg_jump`, `vim_diff`. |
+| `key_event/open_paths.rs` | `open_paths_with`: run the configured shell command through `fetch_shell_output`, validate its newline-separated directory output all-or-nothing, create one tab per line and show the first. Empty or malformed output (including non-UTF-8) opens nothing and reports no error. |
 | `key_event/macro_page.rs` | Macro menu: record/execute, and execute-per-marked-file. |
 | `key_event/path_history.rs` | Path history menu: `goto_prev_path`, `path_history_operation` / `path_history_switch`. |
 | `key_event/paste_operation.rs` | Paste menu (move/copy/symlink), paste engine, origin removal; a copy or a symlink keeps the marked files for the next paste while a move clears them. |
 | `key_event/shell/mod.rs` | Module wiring; `cmdline_shell` (prefill `:!<shell>`) and re-exports for the session API. |
 | `key_event/shell/types.rs` | `CommandStr` (`Str` as written, `Quoted` shell-quoted, `SelectedItem`), `ShellCommand` (one-shot foreground commands), `$.` substitution and `shell_quote`. |
-| `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else — or text when `xdg_open` is forced — with `xdg-open` in a background shell), working-dir cache. `shell_process` and `fetch_output` pop the enhanced keyboard flags before the foreground program owns the screen and push them back after; `fetch_output` also restores raw mode and the alternate screen when the spawn or the wait fails. |
+| `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else — or text when `xdg_open` is forced — with `xdg-open` in a background shell), working-dir cache. `fetch_output` runs a program directly and `fetch_shell_output` runs a command line through the default shell; both share `fetch_command_output`, which pops the enhanced keyboard flags and restores raw mode and the alternate screen even when the spawn or the wait fails. `shell_process` pops the flags too. |
 | `key_event/shell/graphics.rs` | `GraphicsSupport`, `GraphicsFilter`: splits kitty graphics APC sequences out of the shell output, answers the child's terminal queries (device attributes, cell/text-area size, status, and always the `CSI 6n` cursor report) and forwards placeholder image transmissions to the real terminal. `TextScreen` is the contract with the parser; the text is fed query by query so a report reflects the cursor position at the query. |
 | `key_event/shell/emulation.rs` | `Hvp`: the escape sequences `vt100` does not implement, translated before they reach the parser. Today `CSI f` (HVP) becomes `CSI H` (CUP); programs which cannot read the terminal size otherwise move the cursor to the bottom right with HVP and ask for its position (`gh`'s prompts do). The state survives across reads, so a sequence split between two reads is still translated. |
 | `key_event/shell/pty.rs` | `PtyProcess`: spawn in a PTY (with the pixel size derived from the cell size), reader thread parsing into the shared `vt100` screen through the graphics filter (which also applies the emulation fixes), write, resize, kill + reap, and `foreground_pid` (the terminal's current foreground process group). |
@@ -623,7 +625,10 @@ early-returns an `anyhow`-backed error.
   `shell::open_shell` (a mounted, attachable session); `AppCommand::XdgOpen`
   calls `shell::open_file_in_shell` with `xdg_open = true` for the selected
   file, so `o` opens an HTML page in the browser instead of the editor and
-  ignores a directory (which `l` still enters); `AppCommand::ShellMenu`
+  ignores a directory (which `l` still enters); `AppCommand::OpenPathsWith`
+  calls `open_paths::open_paths_with`, which runs the keymap command through
+  the shell and turns its directory lines into tabs (see that module);
+  `AppCommand::ShellMenu`
   opens the shell menu; `AppCommand::ShellAttach` calls
   `shell::attach_active`, which attaches the shell remembered by the current
   tab (`Tab.active_shell`) or, when the tab has none, the most recently
@@ -762,7 +767,15 @@ a desktop launcher can take long enough to freeze the browser. It is started by
 a session mounted on the current tab but not attached. The session exits with
 the command and the normal `handle_shell_events` reaping closes and removes it,
 so nothing is left behind; the tab's active shell is not overwritten, so `B`
-still returns to the interactive shell. `fetch_output` captures stdout;
+still returns to the interactive shell.
+
+`fetch_command_output` is the shared capture path: it pops the keyboard flags,
+leaves the alternate screen, waits for stdout and restores everything (also
+when the spawn or the wait fails). `fetch_output` runs its first word directly
+(fzf, the rg script); `fetch_shell_output` joins the words with
+`CommandStr::join_command` and runs `default_shell -c`, which is what
+`OpenPathsWith` needs for pipes and redirections. It returns bytes so invalid
+UTF-8 can be treated as malformed path output instead of an error.
 `execute_command` appends the target path and clears the screen once the
 command exits, since the command runs on hire's own terminal (in raw mode and
 inside the alternate screen) and whatever it printed would stay on the browser
@@ -1507,6 +1520,12 @@ back through the reader thread),
 `key_event::shell::session::test_command_shell_reports_its_exit` (a
 `/bin/sh -c 'exit 0'` session reports its id through the exit channel, so a
 background `xdg-open` is cleaned up without being closed),
+`key_event::open_paths::test_parse_paths_of_a_clean_list`,
+`test_parse_paths_rejects_bad_output` and
+`test_parse_paths_resolves_relative_to_the_command_cwd` (newline-separated
+directories are accepted, a line without a trailing newline and CRLF too;
+empty output, blank lines, files, missing paths and NUL are rejected as a
+whole; relative output is resolved against the command's cwd),
 `key_event::shell::graphics::test::*` (the
 kitty queries and the cursor report, including a report split between two reads
 and one which must ignore the bytes after the query),
@@ -1529,7 +1548,8 @@ cannot be parsed), `command::types::test::test_reload_config_command`
 `test_enter_command_line_command` (`enter_command_line` parses to
 `AppCommand::EnterCommandLine`), `test_output_path_command` (`output_path`
 parses to `AppCommand::OutputPath`), `test_xdg_open_command` (`xdg_open`
-parses to `AppCommand::XdgOpen`), `test_edit_append_filename_command`
+parses to `AppCommand::XdgOpen`), `test_open_paths_with_command`
+(`open_paths_with` keeps every following word), `test_edit_append_filename_command`
 (`edit_append_filename` parses to `AppCommand::EditAppendFsName`),
 `test_preview_commands` (`preview_search` and the `next`/`prev` forms of the
 three preview scroll commands parse, and the argument is required),

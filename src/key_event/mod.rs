@@ -6,6 +6,7 @@ mod shell;
 mod switch;
 mod macro_page;
 mod interaction;
+mod open_paths;
 mod file_search;
 mod path_history;
 mod command_line;
@@ -21,6 +22,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use interaction::*;
+use open_paths::open_paths_with;
 use tab::tab_operation;
 use goto_operation::goto_operation;
 use paste_operation::paste_operation;
@@ -699,6 +701,10 @@ impl AppCommand {
                     app.current_files.len() - 1
                 };
                 move_cursor(app, Goto::Index(last_idx), in_root)?;
+            },
+
+            AppCommand::OpenPathsWith(cmd_vec) => {
+                open_paths_with(app, terminal, cmd_vec)?
             },
 
             AppCommand::ShellCommand(cmd_vec, refresh) => {

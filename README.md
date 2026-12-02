@@ -92,6 +92,17 @@ The same substitution works in a command-line shell command: `:!bash vim $.` run
 `bash -c "vim '<selected file>'"`. Quoting a file name yourself (as in
 `:!bash vim 'a b.txt'`) is passed through to the shell unchanged.
 
+`open_paths_with` runs a shell command and opens every line of its output as a
+tab; the first new tab is shown. Each line must name an existing directory.
+Empty output, a blank line or a non-directory line makes it open no tab at all
+and report no error. It has no default binding:
+
+```toml
+keymap = [
+    { key = "y", run = "open_paths_with fd -t d ." }
+]
+```
+
 While such a program runs, `Ctrl-C` (or `Ctrl-\`) stops the program only: hire
 keeps running and comes back to the browser after the "press any key" pause.
 

@@ -186,18 +186,13 @@ pub fn shell_process(
 }
 
 /// Run `command` and return its stdout.
-pub fn fetch_output(
+fn fetch_command_output(
     app: &mut App,
     terminal: &mut DefaultTerminal,
-    command: ShellCommand
-) -> AppResult<String>
+    mut command: Command
+) -> AppResult<Vec<u8>>
 {
-    let ShellCommand::Command(_, mut args) = command;
-    let program: &str = args.remove(0).into();
-    let mut _command = Command::new(program);
-
-    _command.current_dir(&app.path).stdout(Stdio::piped());
-    _command.args(CommandStr::str_vec(args));
+    command.current_dir(&app.path).stdout(Stdio::piped());
 
     // The program runs on the alternate screen (fzf does), whose keyboard
     // flags hire pushed; pop them or every key reaches the program as `CSI u`.
@@ -211,7 +206,7 @@ pub fn fetch_output(
         // Same as in `shell_process`: `Ctrl-C` stops the program (fzf, the
         // search script, …) instead of hire. The guard is set after the spawn
         // so the program still receives the signal.
-        let child = _command.spawn()?;
+        let child = command.spawn()?;
         let interrupts = InterruptGuard::ignore();
         let output = child.wait_with_output()?;
         drop(interrupts);
@@ -224,8 +219,44 @@ pub fn fetch_output(
 
     app.set_keyboard_enhancement(enhanced)?;
 
-    let output = output?;
+    output
+}
+
+/// Run `command` and return its stdout.
+pub fn fetch_output(
+    app: &mut App,
+    terminal: &mut DefaultTerminal,
+    command: ShellCommand
+) -> AppResult<String>
+{
+    let ShellCommand::Command(_, mut args) = command;
+    let program: &str = args.remove(0).into();
+    let mut command = Command::new(program);
+    command.args(CommandStr::str_vec(args));
+
+    let output = fetch_command_output(app, terminal, command)?;
     Ok(String::from_utf8(output).map_err(|err| anyhow::anyhow!(err))?)
+}
+
+/// Run `command` through the default shell and return its stdout as bytes.
+///
+/// The bytes are kept for `open_paths_with`: a non-UTF-8 path list is
+/// malformed, and turning that into a visible UTF-8 error would break its
+/// "invalid output opens nothing" rule.
+pub fn fetch_shell_output(
+    app: &mut App,
+    terminal: &mut DefaultTerminal,
+    command: ShellCommand
+) -> AppResult<Vec<u8>>
+{
+    let shell = default_shell(app)?;
+    let ShellCommand::Command(_, args) = command;
+    let source = CommandStr::join_command(args, app)?;
+
+    let mut command = Command::new(shell);
+    command.arg("-c").arg(source);
+
+    fetch_command_output(app, terminal, command)
 }
 
 /// Run a shell command without taking its output.
