@@ -472,7 +472,13 @@ boolean of every scroll command is `next` = true = right/down).
 
 **`command/cmds.rs`** — the actual filesystem side effects for `:rename`,
 `:create_file` / `:create_dir` (`create_file` with `is_dir`), and
-`:create_symlink`, including refreshing the affected file lists.
+`:create_symlink`, including refreshing the affected file lists. After a
+creation, the last successfully created entry is selected (a comma-separated
+command selects its last name), including after a hidden file is revealed; if
+nothing was created, the previous selection is kept. When a subdirectory is
+selected at `/`, the created entry is selected in the current column and the
+`/` listing is not modified, because the root's `get_directory_mut` refers to
+that `/` listing instead.
 
 ### `src/config/` — configuration
 

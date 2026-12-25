@@ -109,43 +109,34 @@ where I: Iterator<Item = &'a str>
         }
     }
 
-    if !to_show_hidden_files {
-        let mut prev_file_name = String::from("");
-        let current_file = app.get_file_saver();
-        if let Some(current_file) = current_file {
-            prev_file_name = current_file.name.to_owned();
+    // With several comma-separated names, the last one is the newest item and
+    // the cursor should land there.
+    let selected_name = new_files.last().map(|file| file.name.to_owned());
+    let in_root_subdir = app.root() && path != app.path;
+
+    if in_root_subdir {
+        // At the root, `get_directory_mut` returns the `/` listing, while the
+        // entries created in the selected `/` entry live in the current column.
+        if to_show_hidden_files {
+            app.hide_or_show(None)?;
+        } else {
+            app.init_current_files()?;
         }
 
-        let (dir, idx) = app.get_directory_mut();
-        dir.extend(new_files.into_iter());
-        sort(dir);
-        if prev_file_name.is_empty() {
-            idx.select(Some(0));
-            if app.path.to_string_lossy() == "/" {
-                // NOTE: The first item in root directory must be a dir.
-                app.init_current_files()?;
-                app.selected_item.current_select(Some(0));
-            } else {
-                app.init_child_files()?;
-                app.refresh_select_item();
-            }
-        } else {
-            idx.select(Some(
-                dir.iter()
-                    .position(|file|
-                              file.name == prev_file_name)
-                    .unwrap()
-            ));
-            if app.path.to_string_lossy() == "/" {
-                app.init_current_files()?;
-                app.selected_item.current_select(Some(0));
-            } else {
-                app.init_child_files()?;
-                app.refresh_select_item();
+        if let Some(name) = selected_name {
+            if let Some(index) = app.current_files
+                .iter()
+                .position(|file| file.name == name)
+            {
+                app.selected_item.current_select(Some(index));
             }
         }
+    } else if to_show_hidden_files {
+        // The target name makes the refreshed list select the new hidden file
+        // instead of keeping the pre-creation selection.
+        app.hide_or_show(selected_name)?;
     } else {
-        app.hide_or_show(None)?;
+        app.update_with_prev_selected(selected_name)?;
     }
 
     if !errors.is_empty() {
@@ -203,5 +194,111 @@ pub fn file_exists(file: PathBuf) -> std::io::Result<bool> {
 
             Err(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use crate::app::App;
+
+    use super::create_file;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        let dir = std::env::temp_dir().join(format!(
+            "hire-cmds-{}-{}-{}",
+            std::process::id(),
+            tag,
+            nanos
+        ));
+
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_created_file_and_directory_are_selected() {
+        let dir = temp_dir("create");
+        fs::write(dir.join("a.txt"), "a").unwrap();
+
+        let mut app = App::default();
+        app.goto_dir(&dir, Some(false)).unwrap();
+
+        // The last name is selected when a command creates several entries.
+        create_file(
+            &mut app,
+            ["c.txt", "b.txt"].into_iter(),
+            false
+        ).unwrap();
+        assert_eq!(app.get_file_saver().unwrap().name, "b.txt");
+
+        // An existing name is created with `.new`, and that is the item shown.
+        create_file(&mut app, ["a.txt"].into_iter(), false).unwrap();
+        assert_eq!(app.get_file_saver().unwrap().name, "a.txt.new");
+
+        create_file(&mut app, ["newdir"].into_iter(), true).unwrap();
+        assert_eq!(app.get_file_saver().unwrap().name, "newdir");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_created_hidden_file_is_selected_after_it_is_shown() {
+        let dir = temp_dir("hidden");
+        fs::write(dir.join("visible"), "v").unwrap();
+
+        let mut app = App::default();
+        app.goto_dir(&dir, Some(true)).unwrap();
+
+        create_file(&mut app, [".hidden"].into_iter(), false).unwrap();
+
+        assert!(!app.hide_files);
+        assert_eq!(app.get_file_saver().unwrap().name, ".hidden");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_creation_in_root_subdirectory_selects_the_current_entry() {
+        let name = format!(
+            "hire-cmds-{}-root-file-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let file = PathBuf::from("/tmp").join(&name);
+
+        let mut app = App::default();
+        app.goto_dir("/", Some(false)).unwrap();
+
+        let index = app.parent_files
+            .iter()
+            .position(|file| file.name == "tmp")
+            .unwrap();
+        app.selected_item.parent_select(Some(index));
+        app.init_current_files().unwrap();
+
+        create_file(&mut app, [name.as_str()].into_iter(), false).unwrap();
+
+        let selected = app.selected_item.current_selected().unwrap();
+        assert_eq!(app.current_files[selected].name, name);
+        assert!(
+            !app.parent_files.iter().any(|file| file.name == name),
+            "the / listing must not receive the entry of its subdirectory"
+        );
+
+        fs::remove_file(file).unwrap();
     }
 }
