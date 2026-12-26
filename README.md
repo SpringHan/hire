@@ -459,6 +459,7 @@ keymap = [
 - Previous/next completion candidate: `C-p` / `C-n` (also page the expanded command line view or a menu box, and switch prev/next history command)
 - Previous/next command history from the browser: `Up` / `Down` (enters the command line and fills the newest / oldest history command)
 - Search the file list: type `/` (`search`) followed by the text; `n`/`N` jump between the matches.
+- Filter the file list: press `#` (`filter_files`) to enter `:filter `, then a regex; only names matching it remain. The filter stays active while the list is refreshed and while moving between directories, so every refresh re-applies the same regex. The item count in the title bar is drawn in the marked style while the filter is active, and `Esc` clears the filter and refreshes the list.
 - Search the text preview: type `?` (`preview_search`) followed by the text; the matches are drawn in reverse video, the one `n`/`N` moved to is underlined, and `n`/`N` jump between them (see "Text Preview").
 - Complete the selected file name: `Tab` right after a space inserts the name of the item selected in the browser. In a `:!` command it is inserted quoted (`'a b.txt'`), so a space in it does not split it into several arguments; other commands take the name literally.
 

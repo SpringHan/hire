@@ -357,6 +357,18 @@ pub fn handle_event(
 
                     if !app.marked_files.is_empty() {
                         app.marked_files.clear();
+                        return Ok(())
+                    }
+
+                    if app.is_filter {
+                        app.clear_filter();
+
+                        let current_file = app.get_file_saver()
+                            .map(|file| file.name.to_owned());
+                        app.goto_dir(app.path.clone(), Some(app.hide_files))?;
+                        if let Some(name) = current_file {
+                            app.file_search_sync(name, true)?;
+                        };
                     }
                 }
             }
@@ -570,6 +582,11 @@ impl AppCommand {
                 CursorPos::End
             ),
 
+            AppCommand::FilterFiles => app.selected_block.set_command_line(
+                ":filter ",
+                CursorPos::End
+            ),
+
             AppCommand::PreviewSearch => app.selected_block.set_command_line(
                 "?",
                 CursorPos::End
@@ -695,6 +712,15 @@ impl AppCommand {
             },
 
             AppCommand::GotoBottom => {
+                let file_count = if in_root {
+                    app.parent_files.len()
+                } else {
+                    app.current_files.len()
+                };
+                if file_count == 0 {
+                    return Ok(())
+                }
+
                 let last_idx = if in_root {
                     app.parent_files.len() - 1
                 } else {

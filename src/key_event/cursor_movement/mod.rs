@@ -36,6 +36,9 @@ pub fn directory_movement(
 
             if app.path.to_str() == Some("/") {
                 app.selected_block = Block::Browser(true);
+                if app.is_filter {
+                    app.goto_dir("/", Some(app.hide_files))?;
+                }
                 return Ok(())
             }
 
@@ -52,6 +55,7 @@ pub fn directory_movement(
             selected_item.parent_select(None);
             app.init_parent_files()?;
             app.refresh_parent_item();
+            app.filter_current_files();
 
             if app.file_content.is_some() {
                 app.reset_preview();
@@ -63,8 +67,9 @@ pub fn directory_movement(
             let mut current_empty = false;
 
             if in_root {
-                // It seems impossible that the root directory is empty.
-                let selected_file = app.get_file_saver().unwrap();
+                let Some(selected_file) = app.get_file_saver() else {
+                    return Ok(())
+                };
                 if !selected_file.is_dir {
                     super::shell::open_file_in_shell(
                         app,
@@ -112,6 +117,7 @@ pub fn directory_movement(
                 let selected_item = &mut app.selected_item;
                 swap(&mut selected_item.parent, &mut selected_item.current);
                 selected_item.current_select(selected_item.child_selected());
+                app.filter_current_files();
                 if app.current_files.is_empty() {
                     current_empty = true;
                 }

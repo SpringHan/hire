@@ -35,6 +35,7 @@ keymap = [
 
     # Search
     { key = "/", run = "search"              },  # Start to search file in command line
+    { key = "#", run = "filter_files"         },  # Filter the file list with a regex
     { key = "k", run = "move_candidate next" },  # Move to next search match
     { key = "K", run = "move_candidate prev" },  # Move to previous search match
 

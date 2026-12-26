@@ -252,6 +252,20 @@ impl<'a> App<'a> {
                     )?
                 },
 
+                ":filter" => {
+                    if command_slices.len() < 2 {
+                        rt_error!("{argu_err}")
+                    }
+
+                    command_slices.remove(0);
+                    let pattern = command_slices.join(" ");
+                    if pattern.is_empty() {
+                        rt_error!("{argu_err}")
+                    }
+
+                    self.filter_files(&pattern)?
+                },
+
                 // Re-read the three config files and apply them to the running
                 // process; their errors are shown like any other command's.
                 ":reload_config" => crate::config::load_config(self)?,

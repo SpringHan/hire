@@ -999,6 +999,7 @@ dependencies = [
  "portable-pty",
  "ratatui",
  "ratatui-image",
+ "regex",
  "syntect",
  "thiserror 2.0.21",
  "toml_edit",

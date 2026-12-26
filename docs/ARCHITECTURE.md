@@ -200,6 +200,7 @@ Responsibilities:
 | File | Purpose |
 | --- | --- |
 | `app/mod.rs` | Defines the central `App<'a>` struct and its core implementation. Re-exports `Macro`/`MacroStatus`/`MacroTarget`, `TermColors`, `FileSaver`, `Preview`, `sort`. |
+| `app/filter.rs` | The persistent regex filter: `filter_files` stores the pattern and reloads, `clear_filter` ends it, and the filter helpers re-apply it to refreshed primary lists while keeping the selection valid. |
 | `app/filesaver.rs` | The `FileSaver` per-entry metadata struct and its rendering helpers; `sort()`. |
 | `app/color.rs` | `TermColors`: maps `LS_COLORS` entries to ratatui styles; `from_ls_colors` falls back to `app/default_ls_colors.txt` when the variable is missing or blank. |
 | `app/image_preview.rs` | `ImagePreview`, `Preview`: terminal image support detection, preview (decode / `xdg-mime` type) and resize worker threads, channels, `get_image_info`; `protocol_type` / `font_size` expose the detected protocol and cell size (the shell graphics support is derived from them). |
@@ -209,7 +210,8 @@ Responsibilities:
 
 **`app/mod.rs`** is the heart of the data model:
 
-- `App<'a>` — path, `hide_files`, `quit_now`; the three file lists
+- `App<'a>` — path, `hide_files`, `quit_now`; `is_filter` and the stored
+  `filter_regex`; the three file lists
   (`parent_files`, `current_files`, `child_files`) and their `ItemIndex`
   selection states; `file_content`; the active `selected_block`; marked files;
   command-line/command-history state; completion state; the file searcher;
@@ -258,6 +260,10 @@ Responsibilities:
   `init_current_files`, `init_child_files`, `read_files`, `refresh_parent_item`,
   `refresh_current_item`, `refresh_child_item`, `refresh_select_item`,
   `select_normal`, `update_with_prev_selected`, `partly_update_block`.
+- Filtering: `is_filter` marks an active regex filter;
+  `app/filter.rs::filter_files` stores `filter_regex` and reloads. Every refresh
+  of the primary list re-applies the stored regex (`current_files`, plus
+  `parent_files` at `/`); `Esc` clears the filter and refreshes the list.
 - Navigation & lookup: `goto_dir`, `root`, `current_path`, `search_file`,
   `get_file_saver`, `get_file_saver_mut`, `get_directory_mut`, `hide_or_show`.
 - Preview: `set_file_content` (text, or the path handed to the preview thread;
@@ -294,6 +300,21 @@ Responsibilities:
   `marked_file_contains_path`, `remove_marked_file`, `clear_path_marked_files`.
 - Free helpers: `path_is_hidden`, `filesave_closure`, `list_state_select`,
   `get_host_info`.
+
+**`app/filter.rs`** — the filter is persistent: `filter_files` validates the
+regex, stores it in `App.filter_regex`, sets `is_filter`, and reloads through
+`update_with_prev_selected`. `init_current_files` applies it to every newly
+loaded `current_files` list, and at `/` `init_parent_files` applies it to
+`parent_files` as well; the current list is re-filtered after directory swaps
+which build it without a disk read. Matching keeps the selected name when it
+survives, otherwise the first match is selected (or the selection is cleared
+when nothing matches). Replacing the pattern reloads the full list before
+applying the new regex, so a second `:filter` does not filter the previous
+subset. Invalid regexes leave the active filter and the list unchanged.
+`clear_filter` drops both the flag and the stored regex; the Esc handler then
+reloads the full list. A filtered empty `/` list is supported: `search_file`
+and `App::current_path` tolerate a missing parent selection, and the title
+shows `0/0` while the filter is active.
 
 **`app/filesaver.rs`** — `FileSaver` stores `name`, `owner`, `is_file`, `is_dir`,
 `executable`, `cannot_read`, `dangling_symlink`, `symlink_file` plus private
@@ -430,7 +451,7 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 | File | Purpose |
 | --- | --- |
 | `command/mod.rs` | Wires the submodules and re-exports `cmds::*` and `AppCommand`. |
-| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `XdgOpen` for `o`, `OpenPathsWith` for the keymap's `open_paths_with`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
+| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `XdgOpen` for `o`, `OpenPathsWith` for the keymap's `open_paths_with`, `FilterFiles` for `#`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
 | `command/cmds.rs` | Filesystem commands: `rename_file`, `create_file`, `create_symlink`, `file_exists`. |
 | `command/cmd_utils.rs` | Command-line mode plumbing on `App`/`Block` (enter/set/append/quit/parse, history, expand). |
 
@@ -440,7 +461,7 @@ the text preview (`PreviewSearch`, `PreviewScrollPage(bool)`,
 `PreviewScrollLine(bool)`, `PreviewScrollColumn(bool)`), edit mode, navi index,
 shell commands, `shell_command` from the keymap, `XdgOpen` (`xdg_open`, the
 browser's `o`), `OpenPathsWith` (`open_paths_with <command…>`, a tab per output
-line), etc.).
+line), `FilterFiles` (`filter_files`, `#`, opens `:filter `), etc.).
 `from_str` parses the `run = "…"` value of a keymap entry; the preview commands
 are `preview_search`, `preview_scroll_page next|prev`,
 `preview_scroll_line next|prev` and `preview_scroll_column next|prev` (the
@@ -460,7 +481,8 @@ boolean of every scroll command is `next` = true = right/down).
   `:create_dir`, `:create_symlink`,
   `:reload_config` (the same re-read as `AppCommand::ReloadConfig`), and
   `:!<shell>` commands, dispatching to `command/cmds.rs`, `config::load_config`
-  and `key_event/shell`. The words after `:!<shell>` go through
+  and `key_event/shell`. `:filter <regex>` calls `App::filter_files` with the
+  rest of the line. The words after `:!<shell>` go through
   `CommandStr::from_slices`, so `$.` is the selected item there as well, and it
   is quoted when the words are joined for the shell: the shell then receives it
   as one argument even when the name has a space in it. A file name the user
@@ -611,6 +633,9 @@ early-returns an `anyhow`-backed error.
   the directory without a default binding, for terminals which ignore the mode.
   `Ctrl-b`/`Ctrl-f` scroll the expanded view sideways and only move the
   cursor when nothing is expanded; `Ctrl-p`/`Ctrl-n` page the expanded view.
+  At the end of the `Esc` handling, after menus, edit mode and marks have taken
+  their chance, `clear_filter` drops the active filter and `goto_dir` refreshes
+  the unfiltered list.
   Non-control characters go to the active `SwitchCase`, the command line, or
   the keymap. `Alt-Ctrl-Tab` toggles only a typed command line: a menu owns its
   own presentation and ignores it. The chord is matched as **Alt+Tab**: a
@@ -631,7 +656,9 @@ early-returns an `anyhow`-backed error.
   `shell::open_shell` (a mounted, attachable session); `AppCommand::XdgOpen`
   calls `shell::open_file_in_shell` with `xdg_open = true` for the selected
   file, so `o` opens an HTML page in the browser instead of the editor and
-  ignores a directory (which `l` still enters); `AppCommand::OpenPathsWith`
+  ignores a directory (which `l` still enters).
+  `AppCommand::FilterFiles` opens the command line prefilled with `:filter `.
+  `AppCommand::OpenPathsWith`
   calls `open_paths::open_paths_with`, which runs the keymap command through
   the shell and turns its directory lines into tabs (see that module);
   `AppCommand::ShellMenu`
@@ -939,7 +966,10 @@ or title + full-page editor), renders the title bar
 calls `check_app_error` (turns `app.app_error` into a red command-line message,
 a notice line in a picker's box, or the red text of a dialog),
 then lays out and draws the parent/current/child blocks, the command line and
-the completion popup. `title_bar_path` canonicalises the browser path to exactly
+the completion popup. `get_title_right_info` uses the tab badge plus the
+selected/total count of the list; while `app.is_filter` is set, that count span
+is drawn with `term_colors.marked_style` as the filter hint. `title_bar_path`
+canonicalises the browser path to exactly
 one trailing separator, so a path which still ends with `/` does not render as
 `/home//name`. The bottom command-line band is only dropped for the full-page
 editor (`Alt-Ctrl-Tab`: `command_expand` without a `SwitchCase`, `full_page`); a
@@ -1251,7 +1281,8 @@ metadata shown in the state line and preview.
 search, `AppCommand::PreviewSearch`) and `!` (`cmdline_shell`)
 switch `selected_block` to `CommandLine`. `command_parse`
 (`command/cmd_utils.rs`) interprets the line: `/` searches the file list, `?`
-the selected file's preview (asynchronously, see `app/preview.rs`). `Tab`
+the selected file's preview (asynchronously, see `app/preview.rs`), and
+`:filter <regex>` narrows the displayed list. `Tab`
 triggers `key_event::command_line::completion`, which completes builtin
 commands, file names, or the selected browser item (when the cursor is right
 after a space) and shows a candidate popup (`ui/cmdline_popup.rs`).
@@ -1449,7 +1480,7 @@ when files are marked, execution is repeated for every marked target.
 | Path | Purpose |
 | --- | --- |
 | `Cargo.toml` | Package metadata, dependencies and the size-optimized release profile (`opt-level = 's'`, LTO, stripped). |
-| `keymap_config/default.toml`, `keymap_config/colemak.toml` | Shipped keymap presets; `install.sh` copies the selected one to `~/.config/springhan/hire/keymap.toml`. Every text preview command is bound in both (page `>`/`<`; line `J`/`K` and column `)`/`(` in `default`, line `E`/`U` and column `I`/`N` in `colemak`). |
+| `keymap_config/default.toml`, `keymap_config/colemak.toml` | Shipped keymap presets; `install.sh` copies the selected one to `~/.config/springhan/hire/keymap.toml`. Every text preview command is bound in both (page `>`/`<`; line `J`/`K` and column `)`/`(` in `default`, line `E`/`U` and column `I`/`N` in `colemak`), and both bind `#` to `filter_files`. |
 | `scripts/hire-rg.sh` | `rg` + `fzf` helper invoked by the `rg_search` command. |
 | `install.sh` | Builds the release binary and installs the binary, keymap and scripts. |
 | `README.md` | User documentation (configuration, features, keybindings). |

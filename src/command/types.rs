@@ -12,6 +12,8 @@ pub enum AppCommand {
     Paste,
     Delete,
     Search,
+    /// Open the command line to filter the current file list with a regex.
+    FilterFiles,
     Refresh,
     NextTab,
     PrevTab,
@@ -143,6 +145,7 @@ impl AppCommand {
             "paste_operation"   => Self::Paste,
             "delete_operation"  => Self::Delete,
             "search"            => Self::Search,
+            "filter_files"      => Self::FilterFiles,
             "fzf_jump"          => Self::FzfJump,
             "vim_diff"          => Self::VimDiff,
             "refresh"           => Self::Refresh,
@@ -338,6 +341,15 @@ mod test {
         assert!(matches!(
             AppCommand::from_str("enter_command_line").unwrap(),
             AppCommand::EnterCommandLine
+        ));
+    }
+
+    /// The shipped keymaps bind `#` to this command.
+    #[test]
+    fn test_filter_files_command() {
+        assert!(matches!(
+            AppCommand::from_str("filter_files").unwrap(),
+            AppCommand::FilterFiles
         ));
     }
 

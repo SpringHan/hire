@@ -2,6 +2,7 @@
 
 mod color;
 mod filesaver;
+mod filter;
 mod highlight;
 mod image_preview;
 mod macro_utils;
@@ -19,6 +20,7 @@ use ratatui::text::Text;
 use image_preview::ImagePreview;
 use highlight::HighlightPreview;
 use ratatui::widgets::ListState;
+use regex::Regex;
 use ratatui::crossterm::{
     event::{
         KeyboardEnhancementFlags,
@@ -55,6 +57,10 @@ pub struct App<'a> {
     pub path: PathBuf,
     pub quit_now: bool,
     pub hide_files: bool,
+    /// The primary file list is filtered; Esc clears the filter and refreshes.
+    pub is_filter: bool,
+    /// The regex re-applied whenever the primary list is refreshed.
+    pub filter_regex: Option<Regex>,
     pub selected_item: ItemIndex,
     pub child_files: Vec<FileSaver>,
     pub parent_files: Vec<FileSaver>,
@@ -239,6 +245,8 @@ impl<'a> Default for App<'a> {
             term_colors,
             selected_block,
             hide_files: true,
+            is_filter: false,
+            filter_regex: None,
             file_content: FileContent::None,
             selected_item: ItemIndex::default(),
 
@@ -342,12 +350,14 @@ impl<'a> App<'a> {
     /// entry of the parent block, when that entry is a directory.
     pub fn current_path(&self) -> PathBuf {
         if self.root() {
-            let current_file = self.search_file(SearchFile::Parent).unwrap();
-            if current_file.is_dir {
-                self.path.join(current_file.name.to_owned())
-            } else {
-                self.path.to_owned()
+            if let Some(name) = self.search_file(SearchFile::Parent)
+                .filter(|file| file.is_dir)
+                .map(|file| file.name.clone())
+            {
+                return self.path.join(name)
             }
+
+            self.path.to_owned()
         } else {
             self.path.to_owned()
         }
@@ -387,7 +397,13 @@ impl<'a> App<'a> {
     pub fn refresh_parent_item(&mut self) {
         if let None = self.selected_item.parent_selected() {
             if self.root() {
-                self.selected_item.parent_select(Some(0));
+                self.selected_item.parent_select(
+                    if self.parent_files.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    }
+                );
             } else {
                 let parent_dir = self.path
                     .file_name()
@@ -523,10 +539,17 @@ impl<'a> App<'a> {
             break;
         }
 
+        self.filter_parent_files();
         Ok(())
     }
 
     pub fn init_current_files(&mut self) -> io::Result<()> {
+        if self.root() && self.search_file(SearchFile::Parent).is_none() {
+            self.current_files.clear();
+            self.selected_item.current_select(None);
+            return Ok(())
+        }
+
         let temp_path = self.current_path();
 
         let mut current_files: Vec<FileSaver> = self
@@ -540,6 +563,7 @@ impl<'a> App<'a> {
         sort(&mut current_files);
 
         self.current_files = current_files;
+        self.filter_current_files();
 
         Ok(())
     }
@@ -596,9 +620,8 @@ impl<'a> App<'a> {
 
     pub fn get_file_saver_mut(&mut self) -> Option<&mut FileSaver> {
         if self.root() {
-            Some(&mut self.parent_files[
-                self.selected_item.parent_selected().unwrap()
-            ])
+            let index = self.selected_item.parent_selected();
+            index.and_then(|index| self.parent_files.get_mut(index))
         } else {
             if self.current_files.is_empty() {
                 None
@@ -632,9 +655,8 @@ impl<'a> App<'a> {
     pub fn search_file(&self, file: SearchFile) -> Option<&FileSaver> {
         match file {
             SearchFile::Parent => {
-                self.parent_files.get(
-                    self.selected_item.parent_selected().unwrap()
-                )
+                self.selected_item.parent_selected()
+                    .and_then(|index| self.parent_files.get(index))
             },
             SearchFile::Current => {
                 let idx = self.selected_item.current_selected();
@@ -662,9 +684,7 @@ impl<'a> App<'a> {
     pub fn update_with_prev_selected(&mut self, target: Option<String>) -> AppResult<()> {
         let parent_file = self
             .search_file(SearchFile::Parent)
-            .unwrap()
-            .name
-            .to_owned();
+            .map(|file| file.name.to_owned());
 
         let current_file = if
             let Some(file) = self.search_file(SearchFile::Current)
@@ -696,18 +716,27 @@ impl<'a> App<'a> {
             &mut self.parent_files,
             &mut select_prev[0],
             if root && target.is_some() {
-                target.to_owned()
+                target.clone()
             } else {
-                Some(parent_file)
+                parent_file
             }
         );
 
 
         if root {
-            let parent_filesaver = self.get_file_saver()
-                .expect("Error 1 at update_with_prev_selected in app.rs.");
+            let parent_is_dir = match self.get_file_saver() {
+                Some(file) => file.is_dir,
+                None => {
+                    self.selected_item.parent_select(None);
+                    self.current_files.clear();
+                    self.selected_item.current_select(None);
+                    self.child_files.clear();
+                    self.selected_item.child_select(None);
+                    return Ok(())
+                },
+            };
 
-            if !parent_filesaver.is_dir {
+            if !parent_is_dir {
                 self.set_file_content()?;
                 return Ok(())
             }
@@ -990,9 +1019,15 @@ impl<'a> App<'a> {
             }
 
             self.init_parent_files()?;
-            self.selected_item.parent_select(Some(0));
-            self.init_current_files()?;
-            self.refresh_select_item();
+            if self.parent_files.is_empty() {
+                self.selected_item.parent_select(None);
+                self.selected_item.current_select(None);
+                self.current_files.clear();
+            } else {
+                self.selected_item.parent_select(Some(0));
+                self.init_current_files()?;
+                self.refresh_select_item();
+            }
         } else {
             self.init_all_files()?;
             if !self.command_error {

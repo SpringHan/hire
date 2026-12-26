@@ -301,14 +301,28 @@ fn get_title_right_info(app: &App) -> (Paragraph<'static>, usize) {
 
         format!("SH {}/{}", pos, current_tab.shells.len())
     } else if app.path.to_string_lossy() == "/" {
-        format!(
-            "{}/{}",
-            app.selected_item.parent_selected().unwrap() + 1,
-            app.parent_files.len()
-        )
+        if app.parent_files.is_empty() {
+            if app.is_filter {
+                String::from("0/0")
+            } else {
+                String::new()
+            }
+        } else {
+            format!(
+                "{}/{}",
+                app.selected_item.parent_selected().unwrap_or(0) + 1,
+                app.parent_files.len()
+            )
+        }
     } else {
         let current_idx = app.selected_item.current.selected();
-        if app.current_files.is_empty() || current_idx.is_none() {
+        if app.current_files.is_empty() {
+            if app.is_filter {
+                String::from("0/0")
+            } else {
+                String::new()
+            }
+        } else if current_idx.is_none() {
             String::new()
         } else {
             format!(
@@ -339,7 +353,14 @@ fn get_title_right_info(app: &App) -> (Paragraph<'static>, usize) {
     let length = item_index.len() + tab_index.len();
     let mut line = Line::default();
     line.push_span(Span::raw(tab_index).bold());
-    line.push_span(Span::raw(item_index));
+    if app.is_filter {
+        line.push_span(Span::styled(
+            item_index,
+            app.term_colors.marked_style
+        ));
+    } else {
+        line.push_span(Span::raw(item_index));
+    }
 
     (Paragraph::new(line), length)
 }
@@ -393,6 +414,14 @@ fn title_bar_path(app: &App) -> String {
 mod test {
     use std::path::PathBuf;
 
+    use ratatui::{
+        backend::TestBackend,
+        style::{Color, Style},
+        Terminal,
+    };
+
+    use crate::app::FileSaver;
+
     use super::*;
 
     #[test]
@@ -421,6 +450,47 @@ mod test {
         assert_eq!(title_bar_path(&app), format!("{plain}/"));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_filtered_list_count_uses_the_marked_style() {
+        let mut app = App::default();
+        app.current_files = vec![FileSaver::default()];
+        app.selected_item.current.select(Some(0));
+        app.term_colors.marked_style = Style::new().fg(Color::Red);
+        app.is_filter = true;
+
+        let (paragraph, _) = get_title_right_info(&app);
+        let backend = TestBackend::new(20, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(paragraph, frame.area()))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        // The tab badge is four cells, so the count starts right after it.
+        assert_eq!(buffer[(4, 0)].symbol(), "1");
+        assert_eq!(buffer[(4, 0)].fg, Color::Red);
+    }
+
+    #[test]
+    fn test_filtered_empty_list_count_is_zero() {
+        let mut app = App::default();
+        app.goto_dir("/", Some(false)).unwrap();
+        app.filter_files("^hire-no-such-root-entry$").unwrap();
+        app.term_colors.marked_style = Style::new().fg(Color::Red);
+
+        let (paragraph, _) = get_title_right_info(&app);
+        let backend = TestBackend::new(20, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(paragraph, frame.area()))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(4, 0)].symbol(), "0");
+        assert_eq!(buffer[(6, 0)].symbol(), "0");
+        assert_eq!(buffer[(4, 0)].fg, Color::Red);
     }
 
     /// A picker shows an error below its entries instead of appending it to

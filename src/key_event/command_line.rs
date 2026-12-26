@@ -539,7 +539,7 @@ fn update_completion(
     } else {
         let commands = [
             "rename", "create_file", "create_dir", "create_symlink",
-            "reload_config"
+            "filter", "reload_config"
         ];
 
         for cmd in commands.into_iter() {
