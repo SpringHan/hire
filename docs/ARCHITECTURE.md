@@ -297,7 +297,11 @@ Responsibilities:
   both the content and its scroll/search state), so a new file or a directory
   never inherits the previous preview's offset or search.
 - Marked files: `append_marked_file(s)`, `marked_file_contains`,
-  `marked_file_contains_path`, `remove_marked_file`, `clear_path_marked_files`.
+  `marked_file_contains_path` (both `append_marked_files` and this lookup use
+  `current_path`, so marks made from `/`'s current column belong to the
+  directory selected in the parent column), `marked_file_paths` (all marked
+  files as full paths, sorted so output and completion are deterministic),
+  `remove_marked_file`, `clear_path_marked_files`.
 - Free helpers: `path_is_hidden`, `filesave_closure`, `list_state_select`,
   `get_host_info`.
 
@@ -451,7 +455,7 @@ marked file) and the current `MacroStatus` (`Recording`, `Executing`, `None`).
 | File | Purpose |
 | --- | --- |
 | `command/mod.rs` | Wires the submodules and re-exports `cmds::*` and `AppCommand`. |
-| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `XdgOpen` for `o`, `OpenPathsWith` for the keymap's `open_paths_with`, `FilterFiles` for `#`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
+| `command/types.rs` | `AppCommand` enum (including `AttachPinned` for the browser's `*` binding, `OutputFile`/`OutputPath` for the selected file / current directory, `ExportMarkedFiles` for `O`, `XdgOpen` for `o`, `OpenPathsWith` for the keymap's `open_paths_with`, `FilterFiles` for `#`, `EnterCommandLine` for `:` and `ReloadConfig` for the keymap's `reload_config`, `EditAppendFsName` for the edit mode's `a`, and the text preview's `PreviewSearch` / `PreviewScrollPage` / `PreviewScrollLine` / `PreviewScrollColumn`) and `AppCommand::from_str` (keymap string → command). |
 | `command/cmds.rs` | Filesystem commands: `rename_file`, `create_file`, `create_symlink`, `file_exists`. |
 | `command/cmd_utils.rs` | Command-line mode plumbing on `App`/`Block` (enter/set/append/quit/parse, history, expand). |
 
@@ -626,7 +630,10 @@ early-returns an `anyhow`-backed error.
   (`Ctrl-b/f/a/e/n/p`, `Ctrl-g`, `Ctrl-Backspace`, `Alt-f` / `Alt-b`),
   `Backspace`, `Esc`, `Enter`, arrows, and `Tab` (completion / `Alt-Ctrl-Tab`
   expand). `Enter` in the browser writes the selected file's path to the output
-  file while `Shift-Enter` writes the current directory. `Shift-Enter` is
+  file while `Shift-Enter` writes the current directory; when files are marked,
+  both output every marked path instead: the output file receives one
+  space-separated line while a GUI command receives one argument per path
+  (`output_path_values`). `Shift-Enter` is
   distinguishable only while `quit_after_output` is on (hire then pushes the
   terminal's `REPORT_ALL_KEYS_AS_ESCAPE_CODES` and `REPORT_ALTERNATE_KEYS`
   modes; see `App::set_keyboard_enhancement`); `AppCommand::OutputPath` writes
@@ -661,6 +668,10 @@ early-returns an `anyhow`-backed error.
   `AppCommand::OpenPathsWith`
   calls `open_paths::open_paths_with`, which runs the keymap command through
   the shell and turns its directory lines into tabs (see that module);
+  `AppCommand::ExportMarkedFiles` calls
+  `simple_operations::export_marked_files`, which writes the newline-separated
+  marked paths to a temp file under `/tmp` and passes that file through the
+  output pipeline;
   `AppCommand::ShellMenu`
   opens the shell menu; `AppCommand::ShellAttach` calls
   `shell::attach_active`, which attaches the shell remembered by the current
@@ -671,8 +682,9 @@ early-returns an `anyhow`-backed error.
 
 **`key_event/command_line.rs`** — `AppCompletion` (candidate list, popup
 position, selected candidate); `completion` (TAB completion: builtin commands
-for `:xxx`, files for arguments, and completing the selected browser item when
-the cursor follows a space); `switch_to` (move through candidates);
+for `:xxx`, files for arguments, and completing the selected browser item, or
+all marked names when any file is marked, when the cursor follows a space);
+`switch_to` (move through candidates);
 `update_cmdline` (write a candidate back); `get_content` (read the text up to
 the cursor); `App::cursor_left` / `App::cursor_right`, the word-wise
 `cursor_word_forward` (`Alt-f`) / `cursor_word_backward` (`Alt-b`),
@@ -692,6 +704,9 @@ Inside a `:!` line the inserted name is a shell argument, so `completion`
 (`complete_selected_item`) and `update_cmdline` write it through
 `shell_quote`: `Tab` after `:!cat ` inserts `'a b.txt'` and the shell receives
 one argument, while `:rename ` and the other commands keep the name literal.
+With marked files, `complete_selected_item` inserts every marked name joined
+by spaces, quoting each name separately in a `:!` line. Marked names take
+precedence over the selected item, and no selected item is needed.
 
 **`key_event/cursor_movement/`** — `directory_movement` (left/right into
 parent/child, right opens files), `move_cursor` (up/down/scroll/index, also
@@ -809,11 +824,11 @@ when the spawn or the wait fails). `fetch_output` runs its first word directly
 `CommandStr::join_command` and runs `default_shell -c`, which is what
 `OpenPathsWith` needs for pipes and redirections. It returns bytes so invalid
 UTF-8 can be treated as malformed path output instead of an error.
-`execute_command` appends the target path and clears the screen once the
-command exits, since the command runs on hire's own terminal (in raw mode and
-inside the alternate screen) and whatever it printed would stay on the browser
-otherwise. The clear also resets the render buffer, so the next frame repaints
-the whole UI. The working-directory cache
+`execute_command` appends every target path as its own argument and clears the
+screen once the command exits, since the command runs on hire's own terminal
+(in raw mode and inside the alternate screen) and whatever it printed would
+stay on the browser otherwise. The clear also resets the render buffer, so the
+next frame repaints the whole UI. The working-directory cache
 (`fetch_working_directory`, `set_working_directory`, `load_working_directory`)
 serves `--working-directory` and the state-line indicator.
 
@@ -883,12 +898,20 @@ program running in it. The screen is rendered by `ui/shell_block.rs`.
 **`key_event/simple_operations.rs`** — `print_full_path` (show the selected
 file's full path in a read-only dialog box), `output_path` (run the configured
 `gui_file_open_cmd` with the selected path or the current directory appended
-when it's set, otherwise write that path to the temp/output file; both honor
-`quit_after_output`; it hands the terminal to `execute_command` so the UI is
-cleared after an external command, popping the enhanced keyboard flags around
-it) and `jump_to_temp_file` (jump to the path stored in that
-file; `normalize_target` strips trailing separators so a `/home/` entry becomes
-`/home` before `goto_dir`).
+when it's set, otherwise write that path to the temp/output file; while files
+are marked, `output_path_values` returns all marked full paths as separate
+targets regardless of `file_out`; the GUI command receives one argument per
+target, while the temp/output file receives one space-separated line; both
+honor `quit_after_output`; it hands the terminal to `execute_command` so the UI
+is cleared after an external command, popping the enhanced keyboard flags
+around it), `export_marked_files` (write the
+marked paths one per line to a new mode-0600 file under `/tmp`, then pass that
+file through `pass_output`; doing nothing without marks), and
+`jump_to_temp_file` (jump to the path stored in that file; `normalize_target`
+strips trailing separators so a `/home/` entry becomes `/home` before
+`goto_dir`). `pass_output` is the shared final step of both commands: it runs
+`gui_file_open_cmd` with every target as its own argument when configured,
+otherwise writes the targets to the temp/output file joined by spaces.
 
 **`key_event/sudo_session.rs`** — `SessionTabs` (the focused tab index plus every
 tab's path, `hide_files` flag and selected file index) is serialized to a
@@ -1285,7 +1308,8 @@ the selected file's preview (asynchronously, see `app/preview.rs`), and
 `:filter <regex>` narrows the displayed list. `Tab`
 triggers `key_event::command_line::completion`, which completes builtin
 commands, file names, or the selected browser item (when the cursor is right
-after a space) and shows a candidate popup (`ui/cmdline_popup.rs`).
+after a space), or every marked name in that situation, and shows a candidate
+popup (`ui/cmdline_popup.rs`).
 
 ### Shell sessions
 
@@ -1480,7 +1504,7 @@ when files are marked, execution is repeated for every marked target.
 | Path | Purpose |
 | --- | --- |
 | `Cargo.toml` | Package metadata, dependencies and the size-optimized release profile (`opt-level = 's'`, LTO, stripped). |
-| `keymap_config/default.toml`, `keymap_config/colemak.toml` | Shipped keymap presets; `install.sh` copies the selected one to `~/.config/springhan/hire/keymap.toml`. Every text preview command is bound in both (page `>`/`<`; line `J`/`K` and column `)`/`(` in `default`, line `E`/`U` and column `I`/`N` in `colemak`), and both bind `#` to `filter_files`. |
+| `keymap_config/default.toml`, `keymap_config/colemak.toml` | Shipped keymap presets; `install.sh` copies the selected one to `~/.config/springhan/hire/keymap.toml`. Every text preview command is bound in both (page `>`/`<`; line `J`/`K` and column `)`/`(` in `default`, line `E`/`U` and column `I`/`N` in `colemak`), both bind `#` to `filter_files`, and both bind `O` to `export_marked_files`. |
 | `scripts/hire-rg.sh` | `rg` + `fzf` helper invoked by the `rg_search` command. |
 | `install.sh` | Builds the release binary and installs the binary, keymap and scripts. |
 | `README.md` | User documentation (configuration, features, keybindings). |
@@ -1508,7 +1532,8 @@ explicit value, so `cargo test` works in a bare CI shell. They are
 included — no `/bin/sh` or terminal needed),
 `app::test::test_file_content_of_a_socket_is_its_type` (a socket is previewed as
 `inode/socket`, read from its metadata instead of failing with `ENXIO` or
-starting `xdg-mime`),
+starting `xdg-mime`), `app::test::test_marked_file_paths_are_sorted` (all marked
+paths come out in a stable order),
 `app::test::test_file_content_is_syntax_highlighted` (a `.rs` preview is plain
 at first, coloured once the worker answered; a `.txt` one keeps a single default
 style), `app::test::test_stale_highlight_is_dropped` (an answer for another file
@@ -1584,7 +1609,9 @@ cannot be parsed), `command::types::test::test_reload_config_command`
 (`reload_config` parses to `AppCommand::ReloadConfig`) and
 `test_enter_command_line_command` (`enter_command_line` parses to
 `AppCommand::EnterCommandLine`), `test_output_path_command` (`output_path`
-parses to `AppCommand::OutputPath`), `test_xdg_open_command` (`xdg_open`
+parses to `AppCommand::OutputPath`), `test_export_marked_files_command`
+(`export_marked_files` parses to `AppCommand::ExportMarkedFiles`),
+`test_xdg_open_command` (`xdg_open`
 parses to `AppCommand::XdgOpen`), `test_open_paths_with_command`
 (`open_paths_with` keeps every following word), `test_edit_append_filename_command`
 (`edit_append_filename` parses to `AppCommand::EditAppendFsName`),
@@ -1596,7 +1623,8 @@ edit-only command never becomes a browser binding),
 (`enter_command_line` switches to the command line with a leading `:`),
 `utils::test::test_extension_start` (the byte index of the last dot, the
 leading-dot and multi-byte cases), `key_event::file_operations::test::*`
-(`append_file_name` places the `:rename` cursor before the extension),
+(`append_file_name` places the `:rename` cursor before the extension, and
+marking all in `/` keys the marks by the selected parent directory),
 `key_event::edit::test::test_enter_insert_before_extension` and
 `test_enter_insert_before_extension_of_marked_items` (the edit-mode
 `append_filename`: insert mode, one cursor per active item, the extension
@@ -1606,7 +1634,10 @@ and `test_menu_lists_the_bookmarks` (the bookmark picker's keyed entries),
 `key_event::tab::test::*` (a broken stored tab group is skipped, a missing
 section is accepted, `clear_storage`),
 `key_event::command_line::test_completion_suggests_builtin_commands` (`:reload`
-completes to `reload_config`), `key_event::command_line::test_delete_to_end`
+completes to `reload_config`), `test_completion_inserts_all_marked_names`
+(marked names replace the selected item and need no selection),
+`test_completion_quotes_each_marked_name_in_shell_command`,
+`key_event::command_line::test_delete_to_end`
 (`Ctrl-k` keeps what is before the cursor and resets the completion popup),
 `key_event::path_history::test::*` (the path picker's `01`-numbered entries and
 the typed-number highlight, and an empty history being a hint),
@@ -1626,7 +1657,10 @@ and
 `key_event::tab::utils::test::*` (tab-removal confirmations, the tab picker's
 keys and current-tab highlight, and the stored-group rows).
 `key_event::simple_operations::test::*` covers the temp-file target
-normalisation (`/home/` → `/home`) and `ui::test::*` the title's single
+normalisation (`/home/` → `/home`), marked paths replacing the selected item
+or directory as separate targets for both `file_out` values, the
+newline-separated export file, and the no-op export without marks,
+`ui::test::*` covers the title's single
 trailing separator plus the error routing (a picker error goes to its footer,
 a dialog error stays in its own text).
 

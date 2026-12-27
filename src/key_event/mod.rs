@@ -524,6 +524,9 @@ impl AppCommand {
             AppCommand::MarkExpand      => app.mark_expand = true,
             AppCommand::OutputFile      => output_path(app, terminal, true)?,
             AppCommand::OutputPath      => output_path(app, terminal, false)?,
+            AppCommand::ExportMarkedFiles => {
+                simple_operations::export_marked_files(app, terminal)?
+            },
             AppCommand::GotoFile        => jump_to_temp_file(app)?,
             AppCommand::PrevPath        => goto_prev_path(app)?,
             AppCommand::EditDelete      => edit::mark_delete(app)?,

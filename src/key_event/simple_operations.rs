@@ -1,7 +1,10 @@
 //! Show the full path, output the selection and jump to the temp file.
 
-use std::io::{Read, Write};
 use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::DefaultTerminal;
 
@@ -44,15 +47,38 @@ pub fn output_path(
     terminal: &mut DefaultTerminal,
     file_out: bool
 ) -> AppResult<()> {
-    let output = if file_out {
+    let outputs = output_path_values(app, file_out)?;
+    pass_output(app, terminal, &outputs)
+}
+
+fn output_path_values(app: &App, file_out: bool) -> AppResult<Vec<PathBuf>> {
+    if !app.marked_files.is_empty() {
+        return Ok(app.marked_file_paths())
+    }
+
+    if file_out {
         if let Some(file) = app.get_file_saver() {
-            app.current_path().join(&file.name)
+            Ok(vec![app.current_path().join(&file.name)])
         } else {
-            return Err(ErrorType::NoSelected.pack())
+            Err(ErrorType::NoSelected.pack())
         }
     } else {
-        app.current_path()
-    };
+        Ok(vec![app.current_path()])
+    }
+}
+
+/// Hand `outputs` to the GUI command or to the output file.
+///
+/// The GUI command receives each target as its own argument; the output file
+/// stores them joined by spaces.
+///
+/// This is separate from [`output_path`] so exporting the marked files can
+/// pass its list file without the marked-file override replacing it.
+fn pass_output(
+    app: &mut App,
+    terminal: &mut DefaultTerminal,
+    outputs: &[PathBuf]
+) -> AppResult<()> {
 
     if let ConfigValue::String(gui_cmd) = Config::get_value(
         &app.config,
@@ -65,7 +91,7 @@ pub fn output_path(
             let enhanced = app.keyboard_enhanced;
             app.set_keyboard_enhancement(false)?;
 
-            let result = execute_command(terminal, &gui_cmd, &output);
+            let result = execute_command(terminal, &gui_cmd, outputs);
 
             app.set_keyboard_enhancement(enhanced)?;
             result?;
@@ -84,13 +110,63 @@ pub fn output_path(
         .truncate(true)
         .open(&app.temp_file)?;
 
-    file.write(output.to_string_lossy().as_bytes())?;
+    let output = outputs.iter()
+        .map(|path| path.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    file.write(output.as_bytes())?;
 
     if app.quit_after_output {
         app.quit_now = true;
     }
 
     Ok(())
+}
+
+/// Write the marked paths, one per line, to a temporary file under `/tmp` and
+/// pass that file through the output path.
+pub fn export_marked_files(
+    app: &mut App,
+    terminal: &mut DefaultTerminal
+) -> AppResult<()> {
+    let Some(path) = export_marked_file(app)? else {
+        return Ok(())
+    };
+
+    pass_output(app, terminal, &[path])
+}
+
+fn export_marked_file(app: &App) -> AppResult<Option<PathBuf>> {
+    if app.marked_files.is_empty() {
+        return Ok(None)
+    }
+
+    // The path is required to be under `/tmp`, even if `TMPDIR` points
+    // elsewhere. The timestamp keeps repeated exports from overwriting a file
+    // another process may still be reading.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let path = PathBuf::from("/tmp").join(format!(
+        "hire-marked-files-{}-{}.txt",
+        std::process::id(),
+        nanos
+    ));
+
+    // The list can contain private file names, so keep it readable only by
+    // the user who created it.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+
+    for marked in app.marked_file_paths() {
+        writeln!(file, "{}", marked.to_string_lossy())?;
+    }
+
+    Ok(Some(path))
 }
 
 pub fn jump_to_temp_file(app: &mut App) -> AppResult<()> {
@@ -145,6 +221,8 @@ mod test {
     };
 
     use super::*;
+    use crate::app::FileSaver;
+    use crate::utils::MarkedFiles;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -189,5 +267,77 @@ mod test {
         assert_eq!(app.path.to_string_lossy(), dir.to_string_lossy());
         // The target is consumed, so a second jump finds nothing.
         assert_eq!(fs::read_to_string(&temp).unwrap(), "");
+    }
+
+    fn app_with_marked_files() -> App<'static> {
+        let mut app = App {
+            path: PathBuf::from("/home/spring"),
+            ..Default::default()
+        };
+        let mut home = MarkedFiles::default();
+        home.files.insert(String::from("b.txt"), false);
+        home.files.insert(String::from("a.txt"), false);
+        let mut tmp = MarkedFiles::default();
+        tmp.files.insert(String::from("c.txt"), false);
+
+        app.marked_files.insert(PathBuf::from("/home/spring"), home);
+        app.marked_files.insert(PathBuf::from("/tmp"), tmp);
+        app
+    }
+
+    #[test]
+    fn test_output_path_uses_all_marked_paths() {
+        let app = app_with_marked_files();
+        let expected = vec![
+            PathBuf::from("/home/spring/a.txt"),
+            PathBuf::from("/home/spring/b.txt"),
+            PathBuf::from("/tmp/c.txt"),
+        ];
+
+        // `file_out` only selects the unmarked fallback, so both values give
+        // the same separate targets while files are marked.
+        assert_eq!(output_path_values(&app, true).unwrap(), expected);
+        assert_eq!(output_path_values(&app, false).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_output_path_without_marks_uses_selection_or_directory() {
+        let mut app = App {
+            path: PathBuf::from("/home/spring"),
+            ..Default::default()
+        };
+        let mut file = FileSaver::default();
+        file.name = String::from("a.txt");
+        app.current_files = vec![file];
+        app.selected_item.current.select(Some(0));
+
+        assert_eq!(
+            output_path_values(&app, true).unwrap(),
+            vec![PathBuf::from("/home/spring/a.txt")]
+        );
+        assert_eq!(
+            output_path_values(&app, false).unwrap(),
+            vec![PathBuf::from("/home/spring")]
+        );
+    }
+
+    #[test]
+    fn test_export_marked_files_writes_newline_list() {
+        let app = app_with_marked_files();
+        let path = export_marked_file(&app).unwrap().unwrap();
+
+        assert!(path.starts_with("/tmp"));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "/home/spring/a.txt\n/home/spring/b.txt\n/tmp/c.txt\n"
+        );
+
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn test_export_marked_files_does_nothing_when_empty() {
+        let app = App::default();
+        assert!(export_marked_file(&app).unwrap().is_none());
     }
 }

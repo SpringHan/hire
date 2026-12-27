@@ -261,13 +261,13 @@ pub fn fetch_shell_output(
 
 /// Run a shell command without taking its output.
 ///
-/// The command is split on whitespace and `target` is appended as its last
+/// The command is split on whitespace and every target is appended as its own
 /// argument. It inherits hire's terminal, so it may paint over the UI; the
 /// screen is cleared afterwards so the next draw repaints the whole UI.
 pub fn execute_command<P: AsRef<Path>>(
     terminal: &mut DefaultTerminal,
     command: &str,
-    target: P
+    targets: &[P]
 ) -> AppResult<()>
 {
     let mut command_slice = command.split_whitespace();
@@ -277,12 +277,14 @@ pub fn execute_command<P: AsRef<Path>>(
         None => rt_error!("Cannot execute an empty command"),
     };
 
-    Command::new(program)
-        .args(command_slice)
-        .arg(target.as_ref())
-        .spawn()?
-        .wait()?;
+    let mut process = Command::new(program);
+    process.args(command_slice);
 
+    for target in targets {
+        process.arg(target.as_ref());
+    }
+
+    process.spawn()?.wait()?;
     terminal.clear()?;
 
     Ok(())

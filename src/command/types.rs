@@ -43,6 +43,10 @@ pub enum AppCommand {
     /// default binding; a keymap entry can provide one for terminals which
     /// cannot report `Shift-Enter`.
     OutputPath,
+
+    /// Write every marked path, one per line, to a temporary file under
+    /// `/tmp` and pass that file through the output pipeline.
+    ExportMarkedFiles,
     MarkExpand,
     PathHistory,
     ShowNaviIndex,
@@ -167,6 +171,7 @@ impl AppCommand {
             "mark_expand"       => Self::MarkExpand,
             "output_file"       => Self::OutputFile,
             "output_path"       => Self::OutputPath,
+            "export_marked_files" => Self::ExportMarkedFiles,
             "xdg_open"          => Self::XdgOpen,
             "path_history"      => Self::PathHistory,
             "sudo_session"      => Self::SudoSession,
@@ -309,6 +314,15 @@ mod test {
         assert!(matches!(
             AppCommand::from_str("output_path").unwrap(),
             AppCommand::OutputPath
+        ));
+    }
+
+    /// The shipped keymaps bind `O` to this command.
+    #[test]
+    fn test_export_marked_files_command() {
+        assert!(matches!(
+            AppCommand::from_str("export_marked_files").unwrap(),
+            AppCommand::ExportMarkedFiles
         ));
     }
 

@@ -1051,7 +1051,9 @@ impl<'a> App<'a> {
     pub fn append_marked_files<I>(&mut self, iter: I)
     where I: Iterator<Item = FileSaver>
     {
-        let path = self.path.to_owned();
+        // At `/` the current list belongs to the directory selected in the
+        // parent column, so its marks must be keyed by that directory.
+        let path = self.current_path();
 
         let temp_set = self.marked_files
             .entry(path)
@@ -1086,6 +1088,20 @@ impl<'a> App<'a> {
     pub fn marked_file_contains_path(&self) -> bool {
         let path = self.current_path();
         self.marked_files.contains_key(&path)
+    }
+
+    /// Every marked file as a full path, sorted so output and completion do
+    /// not depend on `HashMap` iteration order.
+    pub fn marked_file_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self.marked_files
+            .iter()
+            .flat_map(|(path, files)| {
+                files.files.keys().map(move |name| path.join(name))
+            })
+            .collect();
+
+        paths.sort();
+        paths
     }
     
     pub fn clear_path_marked_files(&mut self) {
@@ -1186,6 +1202,29 @@ mod test {
 
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Output and completion need every marked file in a stable order.
+    #[test]
+    fn test_marked_file_paths_are_sorted() {
+        let mut app = App::default();
+        let mut first = MarkedFiles::default();
+        first.files.insert(String::from("b.txt"), false);
+        first.files.insert(String::from("a.txt"), false);
+        let mut second = MarkedFiles::default();
+        second.files.insert(String::from("c.txt"), false);
+
+        app.marked_files.insert(PathBuf::from("/tmp/b"), first);
+        app.marked_files.insert(PathBuf::from("/tmp/a"), second);
+
+        assert_eq!(
+            app.marked_file_paths(),
+            vec![
+                PathBuf::from("/tmp/a/c.txt"),
+                PathBuf::from("/tmp/b/a.txt"),
+                PathBuf::from("/tmp/b/b.txt"),
+            ]
+        );
     }
 
     /// The preview thread may answer after the selection moved on: a result

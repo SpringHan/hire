@@ -380,4 +380,30 @@ mod test {
         assert_eq!(content, ":rename foo.txt");
         assert!(cursor == CursorPos::End);
     }
+
+    /// At the root, marking all files acts on the current column, whose
+    /// entries live in the selected parent directory rather than in `/`.
+    #[test]
+    fn test_mark_all_in_root_keys_marks_by_current_directory() {
+        let mut app = App::default();
+        app.path = PathBuf::from("/");
+
+        let mut home = FileSaver::default();
+        home.name = String::from("home");
+        home.is_dir = true;
+        app.parent_files = vec![home];
+        app.selected_item.parent.select(Some(0));
+
+        let mut inside = FileSaver::default();
+        inside.name = String::from("inside.txt");
+        app.current_files = vec![inside];
+        app.selected_item.current.select(Some(0));
+
+        mark_operation(&mut app, false, true).unwrap();
+
+        assert_eq!(
+            app.marked_file_paths(),
+            vec![PathBuf::from("/home/inside.txt")]
+        );
+    }
 }

@@ -269,6 +269,8 @@ Key behaviors:
 - When enabled, writes either:
   - The full path of the currently selected file (if one is selected and you pressed `Enter`)
   - The current directory path (if you pressed `Shift-Enter`)
+- While files are marked, both `Enter` and `Shift-Enter` output every marked file's full path instead of the selected item or current directory. Without a GUI command they are written to the output file as one space-separated line (for example `/home/spring/a.txt /home/spring/b.txt`); with `gui_file_open_cmd`, each path is passed as its own argument.
+- `O` (`export_marked_files`) writes every marked file's full path, one per line, to a new temporary file under `/tmp` and passes that temporary file through the same output mechanism. It does nothing when no files are marked and keeps the marks so they can be reused.
 - Quits after writing when `quit_after_output` is on (`\` toggles it)
 
 `Shift-Enter` is only distinguishable while `quit_after_output` is on: hire then
@@ -461,7 +463,7 @@ keymap = [
 - Search the file list: type `/` (`search`) followed by the text; `n`/`N` jump between the matches.
 - Filter the file list: press `#` (`filter_files`) to enter `:filter `, then a regex; only names matching it remain. The filter stays active while the list is refreshed and while moving between directories, so every refresh re-applies the same regex. The item count in the title bar is drawn in the marked style while the filter is active, and `Esc` clears the filter and refreshes the list.
 - Search the text preview: type `?` (`preview_search`) followed by the text; the matches are drawn in reverse video, the one `n`/`N` moved to is underlined, and `n`/`N` jump between them (see "Text Preview").
-- Complete the selected file name: `Tab` right after a space inserts the name of the item selected in the browser. In a `:!` command it is inserted quoted (`'a b.txt'`), so a space in it does not split it into several arguments; other commands take the name literally.
+- Complete file names: `Tab` right after a space inserts the name of the item selected in the browser, or every marked file name separated by spaces when files are marked. Marked files take precedence over the selection. In a `:!` command each inserted name is quoted (`'a b.txt'`), so a space in it does not split it into several arguments; other commands take the names literally.
 
 ## TODO
 

@@ -417,26 +417,46 @@ impl<'a> App<'a> {
     }
 }
 
-/// Complete the name of the item selected in the file browser into the
-/// command line when the cursor is placed right after a space.
+/// Complete the names of the marked files (or the selected item when nothing
+/// is marked) into the command line when the cursor is right after a space.
 ///
-/// Return true if the name has been inserted.
+/// Return true if the names have been inserted.
 fn complete_selected_item(app: &mut App) -> bool {
     if !command_line_after_space(&app.selected_block) {
         return false
     }
 
-    let selected_name = match app.get_file_saver() {
-        Some(file) => file.name.to_owned(),
-        None => return false,
-    };
-
     // Same reason as in `update_cmdline`: a `:!` name becomes a shell
     // argument, so a space in it must not split it.
-    let inserted = if is_shell_command_line(&app.selected_block) {
-        shell_quote(&selected_name)
+    let is_shell = is_shell_command_line(&app.selected_block);
+    let inserted = if app.marked_files.is_empty() {
+        let selected_name = match app.get_file_saver() {
+            Some(file) => file.name.to_owned(),
+            None => return false,
+        };
+
+        if is_shell {
+            shell_quote(&selected_name)
+        } else {
+            selected_name
+        }
     } else {
-        selected_name
+        let names: Vec<String> = app.marked_file_paths()
+            .into_iter()
+            .filter_map(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .collect();
+
+        if is_shell {
+            names.iter()
+                .map(|name| shell_quote(name))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            names.join(" ")
+        }
     };
 
     // The previous completion is meaningless after inserting a new name.
@@ -570,9 +590,12 @@ fn update_completion(
 
 #[cfg(test)]
 mod test {
+    use std::path::PathBuf;
+
     use super::*;
 
     use crate::app::FileSaver;
+    use crate::utils::MarkedFiles;
 
     fn app_with(content: &str, cursor: CursorPos) -> App<'static> {
         let mut app = App::default();
@@ -957,6 +980,43 @@ mod test {
             app.command_completion.candidates,
             vec![Cow::Borrowed("reload_config")]
         );
+    }
+
+    fn add_marked_files(app: &mut App, names: &[&str]) {
+        let mut marked = MarkedFiles::default();
+
+        for name in names {
+            marked.files.insert((*name).to_owned(), false);
+        }
+
+        app.marked_files.insert(PathBuf::from("/tmp/dir"), marked);
+    }
+
+    #[test]
+    fn test_completion_inserts_all_marked_names() {
+        let mut app = app_with(":rename ", CursorPos::End);
+        app.current_files = vec![file_saver("selected.txt")];
+        app.selected_item.current.select(Some(0));
+        add_marked_files(&mut app, &["b.txt", "a.txt"]);
+
+        assert!(completion(&mut app).is_ok());
+        assert_command_line(&app, ":rename a.txt b.txt", CursorPos::End);
+
+        // No item has to be selected: the marks alone are enough.
+        let mut app = app_with(":rename ", CursorPos::End);
+        add_marked_files(&mut app, &["a.txt"]);
+
+        assert!(completion(&mut app).is_ok());
+        assert_command_line(&app, ":rename a.txt", CursorPos::End);
+    }
+
+    #[test]
+    fn test_completion_quotes_each_marked_name_in_shell_command() {
+        let mut app = app_with(":!cat ", CursorPos::End);
+        add_marked_files(&mut app, &["a b.txt", "c.txt"]);
+
+        assert!(completion(&mut app).is_ok());
+        assert_command_line(&app, ":!cat 'a b.txt' c.txt", CursorPos::End);
     }
 
     #[test]
