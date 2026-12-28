@@ -671,6 +671,10 @@ early-returns an `anyhow`-backed error.
   file, so `o` opens an HTML page in the browser instead of the editor and
   ignores a directory (which `l` still enters).
   `AppCommand::FilterFiles` opens the command line prefilled with `:filter `.
+  `AppCommand::Refresh` remembers the selected file's name before reloading
+  the directory with `goto_dir`, then selects the same exact name again
+  through `file_search_sync(name, true)` when it still exists; a file which
+  disappeared leaves the reload's default selection.
   `AppCommand::OpenPathsWith`
   calls `open_paths::open_paths_with`, which runs the keymap command through
   the shell and turns its directory lines into tabs (see that module);

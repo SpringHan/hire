@@ -642,12 +642,20 @@ impl AppCommand {
                 is_idr
             )?,
 
-            AppCommand::Refresh => app.goto_dir(
-                app.current_path(),
-                Some(app.hide_files)
-            )?,
-
             AppCommand::Shell => shell::open_shell(app, shell::ShellOrigin::Browser)?,
+
+            AppCommand::Refresh => {
+                let name = app.get_file_saver()
+                    .map(|file| file.name.to_owned());
+                app.goto_dir(
+                    app.current_path(),
+                    Some(app.hide_files)
+                )?;
+
+                if let Some(name) = name {
+                    app.file_search_sync(name, true)?;
+                }
+            }
 
             // `o` is the explicit "open with the desktop handler": it must
             // not fall back to the editor for an HTML file. A directory is
