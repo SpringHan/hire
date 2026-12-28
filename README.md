@@ -188,6 +188,7 @@ Edit Mode provides an enhanced interface for batch file operations. When activat
    - Mark files for batch operations:
      - `m` - Mark/unmark all files
      - `Space` - Mark/unmark single file
+   - While any file is marked, the title bar shows an `M` and a separating space before the tab info.
 
 3. **Text Editing**:
    - Insert text at beginning/end of filenames (`H`/`A` in Colemak, `I`/`A` in QWERTY)

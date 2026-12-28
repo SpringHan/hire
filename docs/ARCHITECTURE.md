@@ -990,8 +990,11 @@ calls `check_app_error` (turns `app.app_error` into a red command-line message,
 a notice line in a picker's box, or the red text of a dialog),
 then lays out and draws the parent/current/child blocks, the command line and
 the completion popup. `get_title_right_info` uses the tab badge plus the
-selected/total count of the list; while `app.is_filter` is set, that count span
-is drawn with `term_colors.marked_style` as the filter hint. `title_bar_path`
+selected/total count of the list; while files are marked, an `M` span in
+`term_colors.marked_style` followed by a plain space is drawn before the tab
+badge (both cells are included in the returned width), separating the hint from
+the tab info. While `app.is_filter` is set, that count span is drawn with
+`term_colors.marked_style` as the filter hint. `title_bar_path`
 canonicalises the browser path to exactly
 one trailing separator, so a path which still ends with `/` does not render as
 `/home//name`. The bottom command-line band is only dropped for the full-page

@@ -350,8 +350,17 @@ fn get_title_right_info(app: &App) -> (Paragraph<'static>, usize) {
         }
     );
 
-    let length = item_index.len() + tab_index.len();
+    let marked_hint = !app.marked_files.is_empty();
+    let length = item_index.len() + tab_index.len() +
+        if marked_hint { 2 } else { 0 };
     let mut line = Line::default();
+    if marked_hint {
+        line.push_span(Span::styled(
+            "M",
+            app.term_colors.marked_style
+        ));
+        line.push_span(Span::from(" "));
+    }
     line.push_span(Span::raw(tab_index).bold());
     if app.is_filter {
         line.push_span(Span::styled(
@@ -421,6 +430,7 @@ mod test {
     };
 
     use crate::app::FileSaver;
+    use crate::utils::MarkedFiles;
 
     use super::*;
 
@@ -491,6 +501,34 @@ mod test {
         assert_eq!(buffer[(4, 0)].symbol(), "0");
         assert_eq!(buffer[(6, 0)].symbol(), "0");
         assert_eq!(buffer[(4, 0)].fg, Color::Red);
+    }
+
+    #[test]
+    fn test_marked_files_add_the_title_hint() {
+        let mut app = App::default();
+        app.term_colors.marked_style = Style::new().fg(Color::Red);
+
+        let (_, plain_length) = get_title_right_info(&app);
+        let mut marked = MarkedFiles::default();
+        marked.files.insert(String::from("a.txt"), false);
+        app.marked_files.insert(PathBuf::from("/tmp"), marked);
+
+        let (paragraph, length) = get_title_right_info(&app);
+        assert_eq!(length, plain_length + 2);
+
+        let backend = TestBackend::new(20, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(paragraph, frame.area()))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].symbol(), "M");
+        assert_eq!(buffer[(0, 0)].fg, Color::Red);
+        assert_eq!(buffer[(1, 0)].symbol(), " ");
+        // The tab badge keeps its original place, just shifted two cells right.
+        assert_eq!(buffer[(2, 0)].symbol(), "|");
+        assert_eq!(buffer[(3, 0)].symbol(), "1");
     }
 
     /// A picker shows an error below its entries instead of appending it to
