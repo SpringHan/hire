@@ -356,6 +356,148 @@ pub fn cursor_from_insertion_point(content: &str, pos: usize) -> CursorPos {
     }
 }
 
+/// The byte ranges of the visual lines `content` wraps into at `width`
+/// display columns.
+///
+/// The wrapped command line is rendered from these ranges instead of
+/// `Paragraph::wrap`, so the renderer and the vertical cursor movement can
+/// never disagree about where a line breaks. A wide character which does not
+/// fit on the current line starts the next one.
+pub fn visual_line_ranges(content: &str, width: usize) -> Vec<(usize, usize)> {
+    let width = width.max(1);
+    let mut ranges = Vec::new();
+    let mut line_start = 0;
+    let mut line_width = 0;
+
+    for (idx, _char) in content.char_indices() {
+        let char_width = display_width(&_char.to_string());
+
+        if idx > line_start && line_width + char_width > width {
+            ranges.push((line_start, idx));
+            line_start = idx;
+            line_width = 0;
+        }
+
+        line_width += char_width;
+    }
+
+    ranges.push((line_start, content.len()));
+    ranges
+}
+
+/// The visual line and display column of an insertion point in `content`.
+///
+/// A cursor on a wrap boundary belongs to the next line because no cell is
+/// left on the previous one. At the end of a line which exactly fills the
+/// width, the cursor's own cell moves to the next (possibly empty) visual line.
+fn visual_position_for_pos(
+    content: &str,
+    pos: usize,
+    ranges: &[(usize, usize)],
+    width: usize
+) -> (usize, usize) {
+    let width = width.max(1);
+
+    for (row, &(start, end)) in ranges.iter().enumerate() {
+        if pos < end {
+            return (row, display_width(&content[start..pos]))
+        }
+
+        if pos == end {
+            if row + 1 < ranges.len() {
+                return (row + 1, 0)
+            }
+
+            let line_width = display_width(&content[start..end]);
+            if line_width >= width {
+                return (row + 1, 0)
+            }
+
+            return (row, line_width)
+        }
+    }
+
+    let row = ranges.len().saturating_sub(1);
+    let (start, end) = ranges[row];
+    (row, display_width(&content[start..end]))
+}
+
+/// The visual line and display column of `cursor`, or `None` when it cannot
+/// edit.
+pub fn visual_cursor_position(
+    content: &str,
+    cursor: CursorPos,
+    width: usize
+) -> Option<(usize, usize)> {
+    let pos = cursor_insertion_point(content, cursor)?;
+    let ranges = visual_line_ranges(content, width);
+    Some(visual_position_for_pos(content, pos, &ranges, width))
+}
+
+/// The insertion point on `start..end` with the display column closest to
+/// `column` without passing it (or the end of the line when it is shorter).
+fn insertion_at_column(
+    content: &str,
+    start: usize,
+    end: usize,
+    column: usize
+) -> usize {
+    let mut pos = start;
+    let mut current = 0;
+
+    for (offset, _char) in content[start..end].char_indices() {
+        let char_width = display_width(&_char.to_string());
+
+        if current + char_width > column {
+            break
+        }
+
+        current += char_width;
+        pos = start + offset + _char.len_utf8();
+    }
+
+    pos
+}
+
+/// Move `cursor` one wrapped visual line up or down, keeping its display
+/// column when the target line reaches that far.
+///
+/// The wrapped command line editor uses this for `Ctrl-p` / `Ctrl-n`; the
+/// wrapped lines are the ones [`visual_line_ranges`] draws.
+pub fn cursor_vertical(
+    content: &str,
+    cursor: CursorPos,
+    width: usize,
+    next: bool
+) -> CursorPos {
+    let Some(pos) = cursor_insertion_point(content, cursor) else {
+        return cursor
+    };
+
+    let ranges = visual_line_ranges(content, width);
+    let (row, column) = visual_position_for_pos(
+        content,
+        pos,
+        &ranges,
+        width
+    );
+
+    let target_row = if next {
+        row + 1
+    } else if row > 0 {
+        row - 1
+    } else {
+        return cursor
+    };
+
+    let Some(&(start, end)) = ranges.get(target_row) else {
+        return cursor
+    };
+
+    let target = insertion_at_column(content, start, end, column);
+    cursor_from_insertion_point(content, target)
+}
+
 /// The byte index just after the word at or after `start`, or the length of
 /// `content` when no word is left.
 pub fn next_word_end(content: &str, start: usize) -> usize {
@@ -609,6 +751,110 @@ mod test {
         assert!(cursor_from_insertion_point("abc", 2) == CursorPos::Index(2));
         assert!(cursor_from_insertion_point("abc", 3) == CursorPos::End);
         assert!(cursor_from_insertion_point("", 0) == CursorPos::End);
+    }
+
+    #[test]
+    fn test_visual_line_ranges_wrap_by_display_width() {
+        assert_eq!(visual_line_ranges("", 4), vec![(0, 0)]);
+        assert_eq!(
+            visual_line_ranges("abcdef", 4),
+            vec![(0, 4), (4, 6)]
+        );
+
+        // A CJK character takes two columns and is never split.
+        assert_eq!(
+            visual_line_ranges("中文a", 4),
+            vec![(0, 6), (6, 7)]
+        );
+
+        // A wide character which does not fit starts the next line.
+        assert_eq!(
+            visual_line_ranges("ab中文", 3),
+            vec![(0, 2), (2, 5), (5, 8)]
+        );
+    }
+
+    #[test]
+    fn test_visual_cursor_position_on_wrap_boundaries() {
+        let content = "abcdef";
+
+        assert_eq!(
+            visual_cursor_position(content, CursorPos::Index(0), 4),
+            Some((0, 0))
+        );
+        assert_eq!(
+            visual_cursor_position(content, CursorPos::Index(3), 4),
+            Some((0, 3))
+        );
+        // The boundary after a full line belongs to the next line.
+        assert_eq!(
+            visual_cursor_position(content, CursorPos::Index(4), 4),
+            Some((1, 0))
+        );
+        assert_eq!(
+            visual_cursor_position(content, CursorPos::End, 4),
+            Some((1, 2))
+        );
+
+        // The fake cursor cell wraps when the last line is exactly full.
+        assert_eq!(
+            visual_cursor_position("abcd", CursorPos::End, 4),
+            Some((1, 0))
+        );
+        assert_eq!(
+            visual_cursor_position("中文", CursorPos::Index(3), 4),
+            Some((0, 2))
+        );
+        assert_eq!(
+            visual_cursor_position("中文", CursorPos::End, 4),
+            Some((1, 0))
+        );
+        assert_eq!(
+            visual_cursor_position("abcd", CursorPos::None, 4),
+            None
+        );
+    }
+
+    #[test]
+    fn test_cursor_vertical_moves_between_wrapped_lines() {
+        let content = "abcdef";
+
+        // The visual line is `abcd` / `ef` at width 4.
+        assert!(
+            cursor_vertical(content, CursorPos::Index(1), 4, true) ==
+            CursorPos::Index(5)
+        );
+        assert!(
+            cursor_vertical(content, CursorPos::End, 4, false) ==
+            CursorPos::Index(2)
+        );
+
+        // At a wrap boundary the cursor is on the second line already.
+        assert!(
+            cursor_vertical(content, CursorPos::Index(4), 4, false) ==
+            CursorPos::Index(0)
+        );
+
+        // Moving past the first or the last line does nothing.
+        assert!(
+            cursor_vertical(content, CursorPos::Index(0), 4, false) ==
+            CursorPos::Index(0)
+        );
+        assert!(
+            cursor_vertical(content, CursorPos::End, 4, true) ==
+            CursorPos::End
+        );
+
+        // A wide character target line never splits a character.
+        assert!(
+            cursor_vertical("ab中c", CursorPos::Index(1), 3, true) ==
+            CursorPos::Index(2)
+        );
+
+        assert!(
+            cursor_vertical(content, CursorPos::None, 4, true) ==
+            CursorPos::None
+        );
     }
 
     #[test]
@@ -1031,4 +1277,3 @@ mod test {
         );
     }
 }
-

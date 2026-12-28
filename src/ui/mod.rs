@@ -132,12 +132,15 @@ pub fn ui(frame: &mut Frame, app: &mut App) -> anyhow::Result<()> {
     // Expanded Commandline: the full-page editor (`Alt-Ctrl-Tab`). A menu is
     // not an editor: it is drawn later, over the browser.
     if full_page {
+        sync_expanded_command_line(app, chunks[1].width, chunks[1].height);
+
         let command_block = Block::default();
         if let cutils::Block::CommandLine(ref msg, cursor) = app.selected_block {
             let command_errors = get_command_line_style(
                 app,
                 msg,
-                cursor
+                cursor,
+                chunks[1].width
             ).block(command_block);
 
             frame.render_widget(computer_info, chunks[0]);
@@ -265,6 +268,12 @@ fn check_app_error(app: &mut App) {
                 *_cursor = CursorPos::None;
 
                 *_msg = CmdContent::String(err_msg);
+
+                // The wrapped editor's viewport belongs to the command which
+                // failed, not to the error text which replaces it.
+                if app.command_expand {
+                    app.command_scroll = Some((0, 0));
+                }
             } else {
                 match *_msg {
                     CmdContent::String(ref mut messages) => {

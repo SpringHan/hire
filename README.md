@@ -447,8 +447,8 @@ keymap = [
 ## Keybindings for command line
 
 - Open the command line (prefilled with `:`): `:` (`enter_command_line`)
-- Cursor move left: `C-b` (in the expanded view: scroll the content left)
-- Cursor move right: `C-f` (in the expanded view: scroll the content right)
+- Cursor move left: `C-b` (an expanded message or menu box scrolls its content left instead)
+- Cursor move right: `C-f` (an expanded message or menu box scrolls its content right instead)
 - Cursor move to beginning: `C-a`
 - Cursor move to end: `C-e`
 - Delete word: `Alt-Backspace` (Also in edit mode)
@@ -458,8 +458,8 @@ keymap = [
 - Cursor move to the start of the previous word: `Alt-b` (Also in edit mode)
 - Delete the character after the cursor: `C-d` (Also in edit mode)
 - Delete everything after the cursor: `C-k`
-- Expand command line: `Alt-Ctrl-Tab`
-- Previous/next completion candidate: `C-p` / `C-n` (also page the expanded command line view or a menu box, and switch prev/next history command)
+- Expand command line: `Alt-Ctrl-Tab`. The unexpanded line scrolls horizontally to keep the cursor visible; the expanded editor wraps a long command at the terminal width while the stored command stays one line, and `C-p` / `C-n` move the cursor between the wrapped lines.
+- Previous/next completion candidate: `C-p` / `C-n` (while an expanded command is being edited they move the cursor between wrapped lines; in an expanded message or menu box they page it, and otherwise they switch the previous/next history command)
 - Previous/next command history from the browser: `Up` / `Down` (enters the command line and fills the newest / oldest history command)
 - Search the file list: type `/` (`search`) followed by the text; `n`/`N` jump between the matches.
 - Filter the file list: press `#` (`filter_files`) to enter `:filter `, then a regex; only names matching it remain. The filter stays active while the list is refreshed and while moving between directories, so every refresh re-applies the same regex. The item count in the title bar is drawn in the marked style while the filter is active, and `Esc` clears the filter and refreshes the list.

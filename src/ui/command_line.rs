@@ -6,12 +6,19 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     widgets::{Block, Paragraph, Widget},
-    text::{Line, Span},
+    text::{Line, Span, Text},
     Frame,
 };
 
 use crate::app::{App, MacroStatus};
-use crate::utils::{CmdContent, CursorPos};
+use crate::utils::{
+    cursor_insertion_point,
+    display_width,
+    visual_cursor_position,
+    visual_line_ranges,
+    CmdContent,
+    CursorPos,
+};
 
 use super::utils::shorten_path;
 
@@ -124,7 +131,7 @@ pub fn render_command_line<'a>(
 
         AppBlock::CommandLine(ref input, cursor) => {
             let block = Block::default();
-            let para = if let CmdContent::Text(text) = input {
+            let mut para = if let CmdContent::Text(text) = input {
                 Paragraph::new(text.to_owned())
             } else {
                 Paragraph::new(Line::from(
@@ -136,6 +143,17 @@ pub fn render_command_line<'a>(
                 ))
             }
             .block(block);
+
+            if let CmdContent::String(text) = input {
+                if cursor != CursorPos::None {
+                    let offset = command_line_offset(
+                        text,
+                        cursor,
+                        area.width
+                    );
+                    para = para.scroll((0, offset));
+                }
+            }
 
             frame.render_widget(para, area);
         },
@@ -227,11 +245,146 @@ fn state_labels(app: &App) -> Vec<Span<'static>> {
     separated
 }
 
+/// The horizontal display offset which keeps the cursor inside the command
+/// line when it is not expanded.
+///
+/// The offset is recomputed from the cursor at draw time; the command itself
+/// always stays one string, so no width has to be remembered between frames.
+fn command_line_offset(
+    content: &str,
+    cursor: CursorPos,
+    width: u16
+) -> u16 {
+    let Some(pos) = cursor_insertion_point(content, cursor) else {
+        return 0
+    };
+
+    let mut cursor_width = 1;
+    if let Some(_char) = content[pos..].chars().next() {
+        cursor_width = display_width(&_char.to_string()).max(1);
+    }
+
+    let cursor_column = display_width(&content[..pos]);
+    let offset = (cursor_column + cursor_width)
+        .saturating_sub((width as usize).max(1));
+
+    u16::try_from(offset).unwrap_or(u16::MAX)
+}
+
+/// Split the styled command-line spans into the visual lines of the wrapped
+/// editor.
+///
+/// The break rule mirrors `utils::visual_line_ranges`, which the vertical
+/// cursor movement uses; keeping the two in step is what lets `Ctrl-p` /
+/// `Ctrl-n` land on the line the user sees.
+fn wrap_command_line_spans<'a>(
+    spans: Vec<Span<'a>>,
+    width: u16
+) -> Vec<Line<'static>> {
+    let width = (width as usize).max(1);
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut line: Vec<Span<'static>> = Vec::new();
+    let mut line_width = 0;
+    let mut has_chars = false;
+
+    for span in spans {
+        let style = span.style;
+        let mut piece = String::new();
+
+        for _char in span.content.chars() {
+            let char_width = display_width(&_char.to_string());
+
+            if has_chars && line_width + char_width > width {
+                if !piece.is_empty() {
+                    line.push(Span::styled(
+                        std::mem::take(&mut piece),
+                        style
+                    ));
+                }
+
+                lines.push(std::mem::take(&mut line));
+                line_width = 0;
+            }
+
+            piece.push(_char);
+            line_width += char_width;
+            has_chars = true;
+        }
+
+        if !piece.is_empty() {
+            line.push(Span::styled(piece, style));
+        }
+    }
+
+    lines.push(line);
+    lines.into_iter().map(Line::from).collect()
+}
+
+/// Keep the expanded editor's viewport on the cursor while it is being
+/// edited.
+///
+/// `Ctrl-p` / `Ctrl-n` move the cursor between wrapped lines instead of
+/// scrolling the page, so the offset which makes the cursor visible is kept
+/// here, where the draw size is known. A block which only shows an error
+/// message keeps using `command_scroll` as its scroll position.
+pub fn sync_expanded_command_line(
+    app: &mut App,
+    width: u16,
+    height: u16
+) {
+    let (content, cursor) = match &app.selected_block {
+        crate::utils::Block::CommandLine(
+            CmdContent::String(content),
+            cursor
+        ) => {
+            (content, *cursor)
+        },
+        _ => return
+    };
+
+    let Some((row, _column)) = visual_cursor_position(
+        content,
+        cursor,
+        width as usize
+    ) else {
+        return
+    };
+
+    let line_count = visual_line_ranges(content, width as usize).len();
+    // The cursor at the end of a full last line is drawn on an extra visual
+    // line, so the viewport has to be able to reach it.
+    let total_rows = if row >= line_count {
+        line_count + 1
+    } else {
+        line_count
+    };
+
+    let viewport = (height as usize).max(1);
+    let max_scroll = total_rows.saturating_sub(viewport);
+    let mut scroll = app.command_scroll
+        .map(|(row, _column)| row as usize)
+        .unwrap_or(0)
+        .min(max_scroll);
+
+    if row < scroll {
+        scroll = row;
+    } else if row >= scroll + viewport {
+        scroll = row + 1 - viewport;
+    }
+
+    scroll = scroll.min(max_scroll);
+    app.command_scroll = Some((
+        u16::try_from(scroll).unwrap_or(u16::MAX),
+        0
+    ));
+}
+
 /// The command line paragraph, red when it holds an error message.
 pub fn get_command_line_style<'a>(
     app: &'a App,
     content: &'a CmdContent,
-    cursor: CursorPos
+    cursor: CursorPos,
+    width: u16
 ) -> Paragraph<'a>
 {
     if let CursorPos::None = cursor {
@@ -246,12 +399,17 @@ pub fn get_command_line_style<'a>(
 
         temp
     } else {
-        Paragraph::new(Line::from(get_command_line_span_list(
-            content,
-            cursor,
-            app.command_error
-        )))
-            .scroll(app.command_scroll.unwrap())
+        let lines = wrap_command_line_spans(
+            get_command_line_span_list(
+                content,
+                cursor,
+                app.command_error
+            ),
+            width
+        );
+        let (row, _column) = app.command_scroll.unwrap_or((0, 0));
+
+        Paragraph::new(Text::from(lines)).scroll((row, 0))
     }
 }
 
@@ -318,6 +476,8 @@ fn get_command_line_span_list<'a>(
 
 #[cfg(test)]
 mod test {
+    use ratatui::{backend::TestBackend, Terminal};
+
     use super::*;
 
     /// Return the content of the spans which are drawn as the cursor.
@@ -369,6 +529,92 @@ mod test {
         );
 
         assert_eq!(highlighted(&list), vec![String::from("r")]);
+    }
+
+    #[test]
+    fn test_command_line_offset_keeps_the_cursor_visible() {
+        assert_eq!(command_line_offset("abcdef", CursorPos::End, 4), 3);
+        assert_eq!(
+            command_line_offset("abcdef", CursorPos::Index(1), 4),
+            0
+        );
+        assert_eq!(command_line_offset("中文", CursorPos::End, 4), 1);
+        assert_eq!(command_line_offset("abc", CursorPos::None, 4), 0);
+    }
+
+    #[test]
+    fn test_unexpanded_command_line_scrolls_to_the_cursor() {
+        let mut app = App::default();
+        app.selected_block.set_command_line(
+            String::from("abcdefghijklmnopqrstuvwxyz"),
+            CursorPos::End
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_command_line(&app, frame, area);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(19, 0)].symbol(), " ");
+        assert_eq!(buffer[(19, 0)].bg, Color::White);
+    }
+
+    #[test]
+    fn test_command_line_spans_wrap_and_move_the_cursor() {
+        let content = CmdContent::String(String::from("abcdef"));
+        let spans = get_command_line_span_list(
+            &content,
+            CursorPos::Index(5),
+            false
+        );
+        let lines = wrap_command_line_spans(spans, 4);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].width(), 4);
+        assert_eq!(lines[1].width(), 2);
+        assert!(
+            lines[1].spans.iter().any(|span| {
+                span.content == "f" && span.style.bg == Some(Color::White)
+            })
+        );
+
+        // The fake cursor cell wraps onto a line of its own when the last
+        // line is exactly full.
+        let content = CmdContent::String(String::from("abcd"));
+        let spans = get_command_line_span_list(
+            &content,
+            CursorPos::End,
+            false
+        );
+        let lines = wrap_command_line_spans(spans, 4);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].spans.len(), 1);
+        assert_eq!(lines[1].spans[0].content, " ");
+        assert_eq!(lines[1].spans[0].style.bg, Some(Color::White));
+    }
+
+    #[test]
+    fn test_expanded_command_line_scroll_follows_the_cursor() {
+        let mut app = App::default();
+        app.selected_block.set_command_line(
+            String::from("abcdefghij"),
+            CursorPos::End
+        );
+
+        sync_expanded_command_line(&mut app, 4, 2);
+        assert_eq!(app.command_scroll, Some((1, 0)));
+
+        app.selected_block.set_command_line(
+            String::from("abcdefghij"),
+            CursorPos::Index(0)
+        );
+        sync_expanded_command_line(&mut app, 4, 2);
+        assert_eq!(app.command_scroll, Some((0, 0)));
     }
 
     #[test]

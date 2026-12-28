@@ -80,7 +80,9 @@ pub struct App<'a> {
     /// The command line is drawn in red: the last command failed.
     pub command_error: bool,
     pub command_expand: bool,
-    pub command_scroll: Option<(u16, u16)>, // Used for expanded mode.
+    // Expanded viewport. The wrapped editor keeps the cursor's row here; a
+    // message, menu or error uses it as the scroll offset.
+    pub command_scroll: Option<(u16, u16)>,
 
     pub command_idx: Option<usize>,
     pub command_history: Vec<String>,

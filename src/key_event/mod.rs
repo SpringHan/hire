@@ -80,6 +80,14 @@ pub use shell::GraphicsSupport;
 pub use tab::read_config as tab_read_config;
 pub use goto_operation::read_config as goto_read_config;
 
+/// Whether the command line is being edited rather than showing a message.
+fn command_line_editing(app: &App) -> bool {
+    matches!(
+        &app.selected_block,
+        Block::CommandLine(_, cursor) if *cursor != CursorPos::None
+    )
+}
+
 // NOTE(for coding): leaving command-line mode must go through
 // `quit_command_mode`, which does the cleanup.
 pub fn handle_event(
@@ -104,11 +112,16 @@ pub fn handle_event(
                         match c {
                             'g' => app.command_completion.hide(),
 
-                            // `Ctrl-b`/`Ctrl-f` scroll the expanded view
-                            // sideways, but move the cursor elsewhere;
+                            // `Ctrl-b`/`Ctrl-f` move the cursor while the
+                            // expanded command line is being edited, but
+                            // scroll a message view sideways;
                             // `Ctrl-a`/`Ctrl-e` always move it to an edge.
                             'b' => {
-                                if app.command_expand {
+                                if app.command_expand &&
+                                    command_line_editing(app)
+                                {
+                                    app.cursor_left(false);
+                                } else if app.command_expand {
                                     app.expand_scroll(Direction::Left);
                                 } else if app.edit_mode.inserting() {
                                     app.edit_mode.cursor_move(false, false)?;
@@ -117,7 +130,11 @@ pub fn handle_event(
                                 }
                             },
                             'f' => {
-                                if app.command_expand {
+                                if app.command_expand &&
+                                    command_line_editing(app)
+                                {
+                                    app.cursor_right(false);
+                                } else if app.command_expand {
                                     app.expand_scroll(Direction::Right);
                                 } else if app.edit_mode.inserting() {
                                     app.edit_mode.cursor_move(true, false)?;
@@ -143,13 +160,19 @@ pub fn handle_event(
                                 let next = c == 'n';
 
                                 if app.command_expand {
-                                    app.expand_scroll(
-                                        if next {
-                                            Direction::Down
-                                        } else {
-                                            Direction::Up
-                                        }
-                                    );
+                                    if command_line_editing(app) {
+                                        let width =
+                                            terminal.size()?.width as usize;
+                                        app.cursor_move_vertical(next, width);
+                                    } else {
+                                        app.expand_scroll(
+                                            if next {
+                                                Direction::Down
+                                            } else {
+                                                Direction::Up
+                                            }
+                                        );
+                                    }
                                 } else if app.command_completion.show_frame() {
                                     command_line::switch_to(app, next)?;
                                 } else {
@@ -423,7 +446,8 @@ pub fn handle_event(
         KeyCode::Up => {
             match app.selected_block {
                 Block::CommandLine(_, _) => {
-                    // NOTE: Ctrl-p/Ctrl-n page the expanded command line.
+                    // NOTE: Ctrl-p/Ctrl-n move the cursor between wrapped
+                    // lines while editing, or page a message view.
                     if !app.command_expand {
                         app.command_select(false);
                     }

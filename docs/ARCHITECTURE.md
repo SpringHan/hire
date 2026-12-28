@@ -494,7 +494,9 @@ boolean of every scroll command is `next` = true = right/down).
   `:create_symlink` does not clear the marked files, so a following paste still
   has the same selection (the paste menu's `s` behaves the same).
 - `expand_init` / `expand_quit` / `expand_scroll` — the expanded command-line
-  view (used to display menus and long messages).
+  view (used to display menus and long messages). `expand_scroll` scrolls a
+  message or menu; while a command is being edited the viewport instead
+  follows the cursor, which the renderer stores in `command_scroll`.
 
 **`command/cmds.rs`** — the actual filesystem side effects for `:rename`,
 `:create_file` / `:create_dir` (`create_file` with `is_dir`), and
@@ -638,8 +640,12 @@ early-returns an `anyhow`-backed error.
   terminal's `REPORT_ALL_KEYS_AS_ESCAPE_CODES` and `REPORT_ALTERNATE_KEYS`
   modes; see `App::set_keyboard_enhancement`); `AppCommand::OutputPath` writes
   the directory without a default binding, for terminals which ignore the mode.
-  `Ctrl-b`/`Ctrl-f` scroll the expanded view sideways and only move the
-  cursor when nothing is expanded; `Ctrl-p`/`Ctrl-n` page the expanded view.
+  While the command line is being edited (`CursorPos` is not `None`),
+  `Ctrl-b`/`Ctrl-f` still move the cursor and `Ctrl-p`/`Ctrl-n` move it between
+  the lines of the wrapped expanded editor; only a message view
+  (`CursorPos::None`) scrolls sideways and pages on those keys. The unexpanded
+  editor keeps the command one line and scrolls horizontally to keep the
+  cursor visible.
   At the end of the `Esc` handling, after menus, edit mode and marks have taken
   their chance, `clear_filter` drops the active filter and `goto_dir` refreshes
   the unfiltered list.
@@ -688,6 +694,7 @@ all marked names when any file is marked, when the cursor follows a space);
 `update_cmdline` (write a candidate back); `get_content` (read the text up to
 the cursor); `App::cursor_left` / `App::cursor_right`, the word-wise
 `cursor_word_forward` (`Alt-f`) / `cursor_word_backward` (`Alt-b`),
+`App::cursor_move_vertical` (`Ctrl-p` / `Ctrl-n` in the expanded editor),
 `delete_word_before_cursor` (`Ctrl-Backspace`) / `delete_word_after_cursor`
 (`Alt-d`), `delete_char_after_cursor` (`Ctrl-d`) and `delete_to_end` (`Ctrl-k`,
 which removes everything after the cursor). Except for `delete_to_end`, which
@@ -1007,6 +1014,8 @@ shell screen and the bottom band is the shell status line. A menu opened from an
 attached shell (`C-s t`) has no `Block::Shell` any more, so the shell it was
 opened from is taken from `app.shell_menu_origin` and its screen stays behind
 the box. The title's tab badge shows the mounted shell count (`|1:2|`).
+The full-page editor syncs its viewport row with the cursor before drawing and
+passes the band width to the command-line renderer for wrapping.
 
 The browser behind a menu (or behind a typed command line) is laid out by the
 directory rather than by the block which owns the input: `ui/mod.rs` checks
@@ -1120,7 +1129,13 @@ the `Block::Shell` arm reuses `StateLine` for `shell_status_lines`;
 produces the character spans with the block cursor highlighted, comparing the
 cursor byte offset with `char_indices()` so multi-byte characters are
 highlighted correctly; `StateLine` is the small two-part widget used for the
-state line.
+state line. The unexpanded editable line is scrolled horizontally by
+`command_line_offset` so the cursor cell stays visible. The expanded editor
+splits the styled spans into display-width visual lines (`visual_line_ranges`
+shares its break rule with the key handler); the stored command stays one
+string. `sync_expanded_command_line` keeps `command_scroll` on the cursor while
+editing, and `get_command_line_style` draws the wrapped lines with that row
+offset. A `CursorPos::None` message still uses the old scrolled paragraph.
 
 **`ui/cmdline_popup.rs`** — `CompletionPopup` and `render_completion` position
 and draw the completion candidate list above the command line. The position and
@@ -1182,6 +1197,12 @@ the browser frame underneath.
 - `CursorPos` handling: `cursor_insertion_point` / `cursor_from_insertion_point`
   (byte offset on a character boundary) and `prev_char_boundary` /
   `next_char_boundary` for character-wise movement and deletion.
+- Wrapped command-line layout: `visual_line_ranges` (the byte ranges of each
+  display-width line), `visual_cursor_position` (the row and column of an
+  insertion point, including the extra line needed by a cursor at the end of a
+  full line), and `cursor_vertical` (`Ctrl-p` / `Ctrl-n` movement which keeps
+  the display column when the target line reaches that far). The renderer and
+  the key handler share these so the cursor lands on the line that is drawn.
 - `display_width` — the terminal column width of a text (wide characters take
   two columns), used by the command line cursor and the completion popup.
 - The global rendered pane size: `WINDOW_HEIGHT` (`update_window_height`,

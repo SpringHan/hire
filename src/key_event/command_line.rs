@@ -9,6 +9,7 @@ use crate::{
     utils::{
         cursor_from_insertion_point,
         cursor_insertion_point,
+        cursor_vertical,
         display_width,
         next_char_boundary,
         prev_char_boundary,
@@ -310,6 +311,22 @@ impl<'a> App<'a> {
             if *cursor != next {
                 *cursor = next;
             }
+
+            if self.command_completion.show_frame {
+                self.command_completion.reset();
+            }
+        }
+    }
+
+    /// Move the cursor to the same column on the visual line above or below
+    /// (`Ctrl-p` / `Ctrl-n` while the command line is expanded and wrapped).
+    pub fn cursor_move_vertical(&mut self, next: bool, width: usize) {
+        if let Block::CommandLine(
+            CmdContent::String(ref content),
+            ref mut cursor
+        ) = self.selected_block
+        {
+            *cursor = cursor_vertical(content, *cursor, width, next);
 
             if self.command_completion.show_frame {
                 self.command_completion.reset();
@@ -889,6 +906,17 @@ mod test {
 
         app.cursor_right(false);
         assert_command_line(&app, "", CursorPos::End);
+    }
+
+    #[test]
+    fn test_vertical_cursor_movement_in_wrapped_command_line() {
+        let mut app = app_with("abcdef", CursorPos::Index(1));
+
+        app.cursor_move_vertical(true, 4);
+        assert_command_line(&app, "abcdef", CursorPos::Index(5));
+
+        app.cursor_move_vertical(false, 4);
+        assert_command_line(&app, "abcdef", CursorPos::Index(1));
     }
 
     #[test]
