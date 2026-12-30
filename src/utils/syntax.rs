@@ -1,7 +1,11 @@
 //! Syntax highlighting of the file content preview.
 
-use std::env;
-use std::path::Path;
+use std::{
+    collections::HashSet,
+    env,
+    path::Path,
+    sync::{Arc, Mutex, RwLock},
+};
 
 use lazy_static::lazy_static;
 use ratatui::style::{Color, Modifier, Style};
@@ -22,26 +26,26 @@ const EXTRA_SYNTAXES: [&str; 2] = [
     include_str!("syntaxes/ini.sublime-syntax"),
 ];
 
+/// How many languages may keep syntect's compiled regular expressions before
+/// the syntax sets are rebuilt.
+///
+/// syntect compiles a syntax's regexes lazily and keeps them in its
+/// `SyntaxSet`; touching every bundled syntax retains hundreds of MiB. Loading
+/// fresh sets takes about 20 ms, so rebuilding after this many languages bounds
+/// the memory without paying that cost on every file. Two languages keep the
+/// common back-and-forth between two files compiled without retaining every
+/// language visited.
+const MAX_CACHED_SYNTAXES: usize = 2;
+
 lazy_static! {
-    /// syntect's bundled syntax definitions, loaded once.
-    static ref SYNTAX_SET: SyntaxSet = SyntaxSet::load_defaults_newlines();
-
-    /// The definitions of `EXTRA_SYNTAXES`, in a set of their own.
+    /// The current syntax sets and the languages whose lazy syntax data they
+    /// hold.
     ///
-    /// `SYNTAX_SET` is tried first; keeping these separate avoids re-linking
-    /// all 75 bundled syntaxes, which costs hundreds of milliseconds.
-    static ref EXTRA_SET: SyntaxSet = {
-        let mut set = SyntaxSetBuilder::new();
-
-        for source in EXTRA_SYNTAXES {
-            set.add(
-                SyntaxDefinition::load_from_str(source, true, None)
-                    .expect("the bundled syntax definition is valid"),
-            );
-        }
-
-        set.build()
-    };
+    /// The `Arc` lets a highlight run without holding the lock: replacing the
+    /// cache at the limit drops the old sets only after every in-flight
+    /// highlight has released them.
+    static ref SYNTAX_CACHE: RwLock<Arc<SyntaxCache>> =
+        RwLock::new(Arc::new(SyntaxCache::new()));
 
     /// The theme the preview is highlighted with, see `theme_name`.
     static ref THEME: Theme = {
@@ -53,43 +57,136 @@ lazy_static! {
     };
 }
 
+/// The syntax sets currently kept, and the languages loaded from them.
+struct SyntaxCache {
+    /// syntect's bundled syntax definitions.
+    default: SyntaxSet,
+
+    /// The definitions of `EXTRA_SYNTAXES`, in a set of their own.
+    ///
+    /// `default` is tried first; keeping these separate avoids re-linking all
+    /// 75 bundled syntaxes, which costs hundreds of milliseconds.
+    extra: SyntaxSet,
+
+    /// The names of the languages whose lazy regexes this cache has compiled.
+    used: Mutex<HashSet<String>>,
+}
+
+impl SyntaxCache {
+    fn new() -> Self {
+        let mut extra = SyntaxSetBuilder::new();
+
+        for source in EXTRA_SYNTAXES {
+            extra.add(
+                SyntaxDefinition::load_from_str(source, true, None)
+                    .expect("the bundled syntax definition is valid"),
+            );
+        }
+
+        Self {
+            default: SyntaxSet::load_defaults_newlines(),
+            extra: extra.build(),
+            used: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// Remember `name`, unless that would exceed the cache's language budget.
+    fn mark_used(&self, name: &str) -> bool {
+        let mut used = self.used
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+
+        if used.contains(name) {
+            return true
+        }
+
+        if used.len() >= MAX_CACHED_SYNTAXES {
+            return false
+        }
+
+        used.insert(name.to_owned());
+        true
+    }
+
+    /// The set and the syntax to highlight `path` with.
+    ///
+    /// `None` for syntect's plain text syntax (a `.txt` file is shown exactly
+    /// as before). The detection is syntect's own — extension, then file name,
+    /// then the first line — and it opens the file: another reason to run on
+    /// the worker.
+    fn syntax_for(
+        &self,
+        path: &Path
+    ) -> Option<(&SyntaxSet, &SyntaxReference)> {
+        let mut found = None;
+
+        for set in [&self.default, &self.extra] {
+            if let Some(syntax) = set.find_syntax_for_file(path).ok().flatten() {
+                found = Some((set, syntax));
+                break
+            }
+        }
+
+        let (set, syntax) = found?;
+
+        if syntax.name == "Plain Text" {
+            return None
+        }
+
+        Some((set, syntax))
+    }
+}
+
 /// Highlight `content`, the preview of the file at `path`.
 ///
 /// `None` when no set knows a language for the file (a `.txt` file included) or
 /// the parser fails; the caller keeps the unhighlighted text.
 ///
-/// Runs on the highlighting thread (`app/highlight.rs`): syntect parses only
-/// the window it gets, so the cost follows the pane, not the file.
+/// Runs on the highlighting worker for the first window (`app/highlight.rs`),
+/// and on the UI thread for a reload which must be painted already coloured
+/// (`app/preview.rs`). syntect parses only the window it gets, so the cost
+/// follows the pane, not the file.
 pub fn highlight_text(content: &str, path: &Path) -> Option<Text<'static>> {
-    let (set, syntax) = syntax_for(path)?;
+    loop {
+        let cache = SYNTAX_CACHE.read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
 
-    highlighted_text(content, set, syntax)
+        let name = cache.syntax_for(path)?.1.name.clone();
+
+        if cache.mark_used(&name) {
+            let (set, syntax) = cache.syntax_for(path)?;
+            return highlighted_text(content, set, syntax)
+        }
+
+        // The budget is full: replace the whole set under the write lock.
+        // Another thread may have replaced it while this one waited; only the
+        // thread which wins the race rebuilds, and every thread whose `cache`
+        // is stale simply retries on the fresh sets.
+        let mut current = SYNTAX_CACHE.write()
+            .unwrap_or_else(|err| err.into_inner());
+
+        if !Arc::ptr_eq(&cache, &current) {
+            continue
+        }
+
+        *current = Arc::new(SyntaxCache::new());
+        drop(current);
+        drop(cache);
+        release_freed_memory();
+    }
 }
 
-/// The set and the syntax to highlight `path` with.
+/// Return the memory of the dropped syntax sets to the OS.
 ///
-/// `None` for syntect's plain text syntax (a `.txt` file is shown exactly as
-/// before). The detection is syntect's own — extension, then file name, then
-/// the first line — and it opens the file: another reason to run on the worker.
-fn syntax_for(
-    path: &Path
-) -> Option<(&'static SyntaxSet, &'static SyntaxReference)> {
-    let mut found = None;
-
-    for set in [&*SYNTAX_SET, &*EXTRA_SET] {
-        if let Some(syntax) = set.find_syntax_for_file(path).ok().flatten() {
-            found = Some((set, syntax));
-            break
-        }
+/// Dropping the sets frees their compiled regexes, but glibc's allocator keeps
+/// the pages in its arena. Without trimming, a user watching RSS sees the
+/// cache budget in use long after the sets were replaced.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
     }
-
-    let (set, syntax) = found?;
-
-    if syntax.name == "Plain Text" {
-        return None
-    }
-
-    Some((set, syntax))
 }
 
 /// Highlight `content` with `syntax`, which belongs to `set`, or `None` when
@@ -408,8 +505,53 @@ mod test {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The cache admits a fixed number of languages, then asks its owner to
+    /// replace it; a language it already holds is always admitted.
+    #[test]
+    fn test_syntax_cache_limits_its_languages() {
+        let cache = SyntaxCache::new();
+
+        for idx in 0..MAX_CACHED_SYNTAXES {
+            assert!(cache.mark_used(&format!("language-{idx}")));
+        }
+
+        assert!(cache.mark_used("language-0"));
+        assert!(!cache.mark_used("language-one-too-many"));
+    }
+
+    /// A rebuild drops every compiled language; the next request must still
+    /// find and highlight its syntax in the fresh sets.
+    #[test]
+    fn test_highlighting_survives_a_cache_rebuild() {
+        let cases = [
+            ("a.rs", "fn main() {}\n"),
+            ("a.py", "def f():\n    pass\n"),
+            ("a.c", "int main(void) { return 0; }\n"),
+            ("a.cpp", "int main() { return 0; }\n"),
+            ("a.css", "body { color: red; }\n"),
+            ("a.html", "<html></html>\n"),
+            ("a.js", "function f() {}\n"),
+            ("a.json", "{\"a\": 1}\n"),
+            ("a.md", "# title\n"),
+            ("a.rb", "def f\nend\n"),
+            ("a.sh", "#!/bin/sh\necho hi\n"),
+            ("a.sql", "SELECT 1;\n"),
+            ("a.xml", "<a/>\n"),
+            ("a.yaml", "a: 1\n"),
+        ];
+
+        for (name, content) in cases {
+            assert!(
+                highlight_text(content, Path::new(name)).is_some(),
+                "{name} should be highlighted after a cache rebuild"
+            );
+        }
+    }
+
     #[test]
     fn test_config_extensions_have_a_syntax() {
+        let cache = SyntaxCache::new();
+
         for name in [
             "Cargo.toml",
             "Cargo.lock",
@@ -422,11 +564,11 @@ mod test {
             ".env",
         ] {
             assert!(
-                syntax_for(Path::new(name)).is_some(),
+                cache.syntax_for(Path::new(name)).is_some(),
                 "{name} should have a syntax"
             );
         }
 
-        assert!(syntax_for(Path::new("notes.unknown")).is_none());
+        assert!(cache.syntax_for(Path::new("notes.unknown")).is_none());
     }
 }

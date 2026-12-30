@@ -17,6 +17,9 @@ const DELETE_IMAGE: &str = "\x1b_Ga=d,d=I,q=2,i=";
 /// grow it forever.
 const MAX_FORWARD_BYTES: usize = 32 * 1024 * 1024;
 
+/// Cap on a single incomplete APC; a missing `ESC \` must not grow it forever.
+const MAX_PENDING_BYTES: usize = MAX_FORWARD_BYTES;
+
 /// Bytes of a text run kept back so a query split between two reads is found.
 const QUERY_TAIL: usize = 5;
 
@@ -141,6 +144,20 @@ impl GraphicsFilter {
         emit: &mut dyn FnMut(GraphicsEvent),
     ) {
         self.pending.extend_from_slice(bytes);
+
+        if self.pending.len() > MAX_PENDING_BYTES {
+            if self.pending.starts_with(b"\x1b_") {
+                // Keep the opening marker and the newest bytes so the
+                // terminator is still found, but drop the middle of an
+                // oversized body. `apc` then ignores the partial sequence
+                // instead of painting its payload as text.
+                let tail_start = self.pending.len() -
+                    (MAX_PENDING_BYTES - 2);
+                self.pending.drain(2..tail_start);
+            } else {
+                self.pending.clear();
+            }
+        }
 
         loop {
             let Some(pos) = find(&self.pending, b"\x1b_") else {

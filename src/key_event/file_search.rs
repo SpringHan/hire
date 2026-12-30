@@ -1,6 +1,6 @@
 //! The incremental file-name search and the cursor moves over its matches.
 
-use std::{sync::mpsc::{self, Receiver, Sender}, thread};
+use std::thread;
 
 use anyhow::bail;
 
@@ -8,7 +8,7 @@ use crate::{
     error::AppResult,
     key_event::Goto,
     app::FileSaver,
-    utils::{search_indexes, Block},
+    utils::{search_indexes, Block, LatestSlot},
 };
 
 use super::App;
@@ -16,7 +16,7 @@ use super::App;
 #[derive(Default)]
 pub struct FileSearcher {
     searched_idx: Vec<usize>,
-    calc_sender: Option<Sender<(String, bool, Vec<FileSaver>)>>
+    requests: Option<LatestSlot<(String, bool, Vec<FileSaver>)>>
 }
 
 impl FileSearcher {
@@ -26,26 +26,30 @@ impl FileSearcher {
 }
 
 impl<'a> App<'a> {
-    pub fn init_search_channel(&mut self) -> Receiver<Vec<usize>> {
-        let (update_tx, update_rx) = mpsc::channel::<Vec<usize>>();
-        let (calc_tx, calc_rx)     = mpsc::channel::<(String, bool, Vec<FileSaver>)>();
+    pub fn init_search_channel(&mut self) -> LatestSlot<Vec<usize>> {
+        let requests: LatestSlot<(String, bool, Vec<FileSaver>)> =
+            LatestSlot::new();
+        let results: LatestSlot<Vec<usize>> = LatestSlot::new();
+        let worker_requests = requests.clone();
+        let worker_results = results.clone();
 
         thread::spawn(move || {
-            while let Ok((name, exactly, files)) = calc_rx.recv() {
+            while let Some((name, exactly, files)) = worker_requests.take() {
                 let indexes = search_indexes(
                     &name,
                     files.iter().map(|file| file.name.as_str()),
                     exactly
                 );
 
-                update_tx.send(indexes)
-                    .expect("Error occurred from channel when searching file!")
+                if !worker_results.set(indexes) {
+                    break
+                }
             }
         });
 
-        self.file_searcher.calc_sender = Some(calc_tx);
+        self.file_searcher.requests = Some(requests);
 
-        update_rx
+        results
     }
 
     pub fn file_search_sync(
@@ -80,15 +84,15 @@ impl<'a> App<'a> {
         }
 
         let current_files = self.get_directory_mut().0.to_owned();
-        if let Some(ref sender) = self.file_searcher.calc_sender {
-            if let Err(err) = sender.send((name, exactly, current_files)) {
-                return Err(err.into())
+        if let Some(ref requests) = self.file_searcher.requests {
+            if !requests.set((name, exactly, current_files)) {
+                bail!("The file search worker is gone")
             }
 
             return Ok(())
         }
 
-        bail!("Cannot find sender in file_searcher")
+        bail!("The file search worker is not running")
     }
 
     pub fn prev_candidate(&mut self) -> AppResult<()> {
@@ -139,6 +143,14 @@ impl<'a> App<'a> {
     
     pub fn clean_search_idx(&mut self) {
         self.file_searcher.searched_idx.clear();
+    }
+}
+
+impl Drop for FileSearcher {
+    fn drop(&mut self) {
+        if let Some(requests) = &self.requests {
+            requests.close();
+        }
     }
 }
 

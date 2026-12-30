@@ -45,10 +45,10 @@ fn main() -> AppResult<()> {
 
     let mut initial = true;
     let mut app = App::default();
-    let image_recvs = app.init_image_picker();
+    let image_slots = app.init_image_picker();
     app.highlight.start();
-    let search_recv = app.init_search_channel();
-    let preview_search_recv = app.init_preview_search_channel();
+    let search_results = app.init_search_channel();
+    let preview_search_results = app.init_preview_search_channel();
 
     // A broken config entry is shown in the command line once the UI runs; it
     // never stops hire.
@@ -197,7 +197,7 @@ fn main() -> AppResult<()> {
             }
         }
 
-        if let Ok(idx_set) = search_recv.try_recv() {
+        if let Some(idx_set) = search_results.try_take() {
             app.file_searcher.update_idx(idx_set);
 
             if let Err(err) = app.next_candidate() {
@@ -205,20 +205,16 @@ fn main() -> AppResult<()> {
             }
         }
 
-        if let Ok(matches) = preview_search_recv.try_recv() {
+        if let Some(matches) = preview_search_results.try_take() {
             app.apply_preview_search(matches);
         }
 
-        if let Some((ref prx, ref irx)) = image_recvs {
-            if app.image_preview.useless {
-                continue;
-            }
-
-            if let Ok((path, preview)) = irx.try_recv() {
+        if let Some((ref resize_results, ref image_results)) = image_slots {
+            if let Some((path, preview)) = image_results.try_take() {
                 app.apply_preview(path, preview);
             }
 
-            if let Ok(response) = prx.try_recv() {
+            if let Some(response) = resize_results.try_take() {
                 if let Some(_ref) = app.image_preview.image_protocol() {
                     _ref.update_resized_protocol(
                         response.expect("Failed to get image resize response!")

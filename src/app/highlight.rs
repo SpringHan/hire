@@ -3,13 +3,12 @@
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
     thread,
 };
 
 use ratatui::text::Text;
 
-use crate::utils::{highlight_text, read_prev_window};
+use crate::utils::{highlight_text, read_prev_window, LatestSlot};
 
 /// How many lines before the window seed syntect's parser state.
 ///
@@ -44,8 +43,8 @@ pub type HighlightDone = (PathBuf, u64, Option<Text<'static>>);
 /// queue one highlight per file) and the UI thread only the newest answer.
 #[derive(Default)]
 pub struct HighlightPreview {
-    requests: Option<Sender<Job>>,
-    answers: Option<Receiver<HighlightDone>>,
+    requests: Option<LatestSlot<Job>>,
+    answers: Option<LatestSlot<HighlightDone>>,
 
     /// The window of the last request, until its answer is taken. While it is
     /// set the UI polls sooner; the generation tells an answer for an older
@@ -56,29 +55,25 @@ pub struct HighlightPreview {
 impl HighlightPreview {
     /// Start the highlighting thread. Without it the preview stays plain.
     pub fn start(&mut self) {
-        let (request_tx, request_rx) = mpsc::channel::<Job>();
-        let (answer_tx, answer_rx) = mpsc::channel::<HighlightDone>();
+        let requests: LatestSlot<Job> = LatestSlot::new();
+        let answers: LatestSlot<HighlightDone> = LatestSlot::new();
+        let worker_requests = requests.clone();
+        let worker_answers = answers.clone();
 
         thread::spawn(move || {
-            while let Ok(mut job) = request_rx.recv() {
-                // A window the user has already left is skipped: only the
-                // newest one can still be shown.
-                while let Ok(newer) = request_rx.try_recv() {
-                    job = newer;
-                }
-
+            while let Some(job) = worker_requests.take() {
                 let text = highlight_job(&job);
 
-                // Sending fails once the App is gone, which is how the thread
-                // ends when hire quits.
-                if answer_tx.send((job.path, job.generation, text)).is_err() {
+                if !worker_answers.set((job.path, job.generation, text)) {
                     break
                 }
             }
+
+            worker_answers.close();
         });
 
-        self.requests = Some(request_tx);
-        self.answers = Some(answer_rx);
+        self.requests = Some(requests);
+        self.answers = Some(answers);
     }
 
     /// Ask for the preview window `content` of `path` to be highlighted.
@@ -105,7 +100,7 @@ impl HighlightPreview {
             generation,
         };
 
-        if requests.send(job).is_ok() {
+        if requests.set(job) {
             self.requested = Some((path, generation));
         }
     }
@@ -119,18 +114,10 @@ impl HighlightPreview {
     /// call.
     pub fn take(&mut self) -> Option<HighlightDone> {
         let answers = self.answers.as_ref()?;
-        let mut newest = None;
+        let newest = answers.try_take();
 
-        loop {
-            match answers.try_recv() {
-                Ok(answer) => newest = Some(answer),
-                Err(mpsc::TryRecvError::Empty) => break,
-                // The thread is gone: no answer will ever arrive.
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.requested = None;
-                    break
-                },
-            }
+        if newest.is_none() && answers.is_closed() {
+            self.requested = None;
         }
 
         // An answer for another file, or for a window the UI has already
@@ -146,6 +133,18 @@ impl HighlightPreview {
         }
 
         newest
+    }
+}
+
+impl Drop for HighlightPreview {
+    fn drop(&mut self) {
+        if let Some(requests) = &self.requests {
+            requests.close();
+        }
+
+        if let Some(answers) = &self.answers {
+            answers.close();
+        }
     }
 }
 

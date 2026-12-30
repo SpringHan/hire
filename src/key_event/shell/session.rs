@@ -474,6 +474,56 @@ mod test {
             }
         }
     }
-}
 
+    /// Killing a shell must stop its reader thread even while a child which
+    /// ignores SIGHUP still holds the PTY slave.
+    #[test]
+    fn test_kill_releases_a_shell_with_a_running_child() {
+        if !Path::new("/bin/sh").exists() {
+            return
+        }
+
+        let mut sessions = ShellSessions::new();
+        let id = sessions
+            .open(
+                TabId(0),
+                "/bin/sh",
+                Path::new("/"),
+                GraphicsSupport::disabled(),
+                ShellOrigin::Browser,
+            )
+            .unwrap();
+
+        sessions
+            .get_mut(id)
+            .unwrap()
+            .write(b"trap '' HUP; sleep 5\n")
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut title = sessions.get(id).unwrap().display_title();
+
+        while title != "sleep" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            title = sessions.get(id).unwrap().display_title();
+        }
+
+        assert_eq!(title, "sleep");
+
+        sessions.close(id);
+        let deadline = Instant::now() + Duration::from_secs(2);
+
+        loop {
+            if sessions.drain_exits().contains(&id) {
+                break
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "the reader thread did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
 

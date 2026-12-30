@@ -814,18 +814,13 @@ impl<'a> App<'a> {
 
         // A new file starts at its first line, with no search of the old one.
         self.preview.reset();
+        self.image_preview.clear_protocol();
 
         let selected = self.get_file_saver();
         if let Some(selected_item) = selected {
             let selected_file = selected_item.to_owned();
             let file_path = self.current_path()
                 .join(&selected_file.name);
-
-            // To avoid the wrong display of file content caused by
-            // image decoding delay.
-            if !self.image_preview.useless {
-                self.image_preview.useless = true;
-            }
 
             // A socket, a FIFO or a device node is not a file which can be
             // read: `open(2)` fails with ENXIO on a socket and blocks on a
@@ -880,7 +875,6 @@ impl<'a> App<'a> {
                             self.file_content =
                                 FileContent::Text(Text::default());
                             self.image_preview.send_path(file_path)?;
-                            self.image_preview.useless = false;
 
                             return Ok(())
                         }

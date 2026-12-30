@@ -3,6 +3,7 @@
 mod preview;
 mod syntax;
 mod types;
+mod latest;
 
 use std::{
     borrow::Cow,
@@ -21,6 +22,7 @@ use lazy_static::lazy_static;
 pub use types::*;
 pub use syntax::*;
 pub use preview::*;
+pub use latest::LatestSlot;
 
 lazy_static! {
     /// The height of the file list and content preview panes.

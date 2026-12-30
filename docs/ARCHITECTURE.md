@@ -41,7 +41,7 @@ Hire is an event-driven application built around one mutable state object, `App`
    e. poll/read events (16 ms while a shell is attached or a syntax highlight
       is pending, 200 ms otherwise)
    f. handle_event / handle_view_mouse / handle_view_paste
-   g. drain the file search, preview search and image channels
+   g. drain the file search, preview search and image result handoffs
 
 ### Modules
 
@@ -109,11 +109,13 @@ Key architectural traits:
    list, or a single bottom line (`MenuPresentation`); see §3. Extra state is
    passed through `SwitchCaseData` (`None` / `Char` / `Bool` / `Struct`).
 
-6. **Asynchronous work is channel-based.** Incremental file search, the text
-   preview's search and image decoding/resizing run on worker threads and
-   communicate with the main loop through `std::sync::mpsc` channels. The
-   preview search answers carry a generation number, so an answer for a search
-   (or a file) which was replaced meanwhile is dropped.
+6. **Asynchronous work uses latest-value handoffs.** Incremental file search,
+   the text preview's search, image decoding/resizing and syntax highlighting
+   run on worker threads and communicate through `utils::LatestSlot`: an unread
+   request or answer is replaced rather than queued, so a slow worker cannot
+   accumulate the payloads of every old preview. The preview search answers
+   carry a generation number, so an answer for a search (or a file) which was
+   replaced meanwhile is dropped.
 
 7. **Shell sessions are PTY-backed.** Each mounted shell owns a PTY, a reader
    thread and a `vt100` screen. The reader thread parses the PTY output into the
@@ -162,7 +164,7 @@ hire/
 
 Declares all top-level modules, parses CLI arguments (`utils::Args`), builds the
 default `App`, initializes config, starts the image and search background
-channels (file search and text-preview search), enters the ratatui alternate
+workers (file search and text-preview search), enters the ratatui alternate
 screen, and runs the main loop. `-v` / `--version` stops right after parsing:
 `main` prints `hire <version>` and returns, so the flag works without a terminal
 and without touching the config.
@@ -172,7 +174,7 @@ Responsibilities:
 - `main()` — the event loop: run pending macro, reap shells, answer/forward the
   shells' graphics (`App::handle_shell_graphics`), draw UI, poll/read key
   events, handle the `q` quit shortcut, dispatch keys, drain the file search,
-  preview search and image channels. Before each frame it applies a finished
+  preview search and image result handoffs. Before each frame it applies a finished
   syntax highlight (`App::apply_highlight`) and shortens the poll timeout while
   one is pending.
   The first frame sets the window height (`ui::update_file_linenr`) before
@@ -203,10 +205,10 @@ Responsibilities:
 | `app/filter.rs` | The persistent regex filter: `filter_files` stores the pattern and reloads, `clear_filter` ends it, and the filter helpers re-apply it to refreshed primary lists while keeping the selection valid. |
 | `app/filesaver.rs` | The `FileSaver` per-entry metadata struct and its rendering helpers; `sort()`. |
 | `app/color.rs` | `TermColors`: maps `LS_COLORS` entries to ratatui styles; `from_ls_colors` falls back to `app/default_ls_colors.txt` when the variable is missing or blank. |
-| `app/image_preview.rs` | `ImagePreview`, `Preview`: terminal image support detection, preview (decode / `xdg-mime` type) and resize worker threads, channels, `get_image_info`; `protocol_type` / `font_size` expose the detected protocol and cell size (the shell graphics support is derived from them). |
-| `app/highlight.rs` | `HighlightPreview`: the worker thread which syntax highlights the window of the text preview, and the channels to it; `start` / `request` / `pending` / `take`. |
+| `app/image_preview.rs` | `ImagePreview`, `Preview`: terminal image support detection, preview (decode / `xdg-mime` type) and resize worker threads, one-slot handoffs, `get_image_info`; `protocol_type` / `font_size` expose the detected protocol and cell size (the shell graphics support is derived from them). |
+| `app/highlight.rs` | `HighlightPreview`: the worker thread which syntax highlights the window of the text preview, and the one-slot handoffs to it; `start` / `request` / `pending` / `take`. |
 | `app/macro_utils.rs` | Macro state: `MacroStatus`, `MacroTarget`, `Macro`. |
-| `app/preview.rs` | `PreviewState`: the text preview's loaded window (start line/byte, line byte offsets, EOF), row/column scroll offsets and search (query, matches with line and byte, current match, worker channel and cancel ticket), `PreviewMatch` / `PreviewMatches`; the `App` methods which load a window, scroll, resize, search, apply an answer and move between matches. |
+| `app/preview.rs` | `PreviewState`: the text preview's loaded window (start line/byte, line byte offsets, EOF), row/column scroll offsets and search (query, matches with line and byte, current match, worker request slot and cancel ticket), `PreviewMatch` / `PreviewMatches`; the `App` methods which load a window, scroll, resize, search, apply an answer and move between matches. |
 
 **`app/mod.rs`** is the heart of the data model:
 
@@ -342,21 +344,32 @@ zsh `LS_COLORS`, a standard `dircolors` value). An empty value is treated like
 an unset one, so the styles are still readable instead of all-default.
 
 **`app/image_preview.rs`** — wraps `ratatui-image`'s `Picker` and
-`ThreadProtocol`; spawns a preview thread and a resize/encode thread and returns
-receivers to the main loop. `ImagePreview::useless` tells the loop whether there
-is anything to render. The picker is queried once at startup (`CSI 16t` gives the
-cell size used both for the preview and for the shells' kitty pixel size);
-`Picker` is not `Copy`, so the accessors borrow it.
+`ThreadProtocol`; spawns a preview thread, a resize/encode thread and a
+dispatcher, and returns one-slot handoffs to the main loop. The picker is queried
+once at startup (`CSI 16t` gives the cell size used both for the preview and for
+the shells' kitty pixel size); `Picker` is not `Copy`, so the accessors borrow
+it.
 
-The preview thread receives paths through a channel and blocks while there is
-nothing to do (no polling loop, so an idle hire does not burn a core). Requests
-are coalesced to the newest one, so holding a movement key through a directory
-does not queue a decode per file. For each path it either decodes an image or
-runs `xdg-mime query filetype` (`utils::file_mime`) and answers with
+The preview thread receives paths through a one-slot handoff and blocks while
+there is nothing to do (no polling loop, so an idle hire does not burn a core).
+Requests are coalesced to the newest one, so holding a movement key through a
+directory does not queue a decode per file. For each path it either decodes an
+image or runs `xdg-mime query filetype` (`utils::file_mime`) and answers with
 `Preview::Image` / `Preview::FileType`; the query runs on this thread so the UI
 never waits on it. `App::apply_preview` drops the answer unless the path is
 still the selected file, which is what keeps a late type or image off another
 file's preview and off a directory's listing.
+
+`ImagePreview` keeps one `ThreadProtocol` for the lifetime of the program. A new
+image is installed with `replace_protocol`, and switching away from an image
+empties it with `empty_protocol`; both advance the protocol's id, so a resize
+answer for an older image cannot be applied to the current one, and the last
+image is not kept in memory after a text file is selected. `ThreadProtocol` has
+its own unbounded sender, so a small dispatcher drains it into a one-slot
+request queue; an older resize request is dropped when a newer one arrives. The
+main loop drains the image result and resize response slots every iteration (no
+longer skipping them for a text preview), and the response slot holds only the
+newest response.
 
 The preview itself is drawn by `ui/child_block.rs`: `StatefulImage` (the
 replacement of the old `ThreadImage`) renders into `block.inner(layout)`, and
@@ -377,19 +390,21 @@ thread (see `app/preview.rs`), so a reload is installed already coloured and no
 plain frame is painted. The first window is drawn plain at once, `request`ed,
 and `apply_highlight` replaces it when the answer arrives — but only while the
 answer's path and window generation are still the ones on screen, the same guard
-`apply_preview` uses for images. The worker is one thread blocked on a channel
-between windows (an idle hire spends nothing on it). It keeps only the newest
-request, and the UI thread only the newest answer, so neither side can pile up
-work or text: a cursor moving through a directory highlights the file it lands
-on, not every file it passed. `pending` tells the main loop a
-request is in flight, which is when it polls at 16 ms instead of 200 ms so the
+`apply_preview` uses for images. The worker blocks on its request slot between
+windows (an idle hire spends nothing on it). Both the request and the
+answer use `utils::LatestSlot`: an unread request or answer is replaced instead
+of queued, and the worker blocks while the slot is empty, so a cursor moving
+through a directory highlights the file it lands on, not every file it passed.
+Closing the slot on `HighlightPreview::drop` wakes and stops the worker.
+`pending` tells the main loop a request is in flight, which is when it polls at
+16 ms instead of 200 ms so the
 colours appear as soon as they are ready; an answer of `None` (there is no
 language to highlight) ends that wait too.
 
 **`app/preview.rs`** — `PreviewState` keeps the text preview's loaded window,
 its row/column scroll offsets, the search (`query`, the matches, the current
-one), the path the preview belongs to, the channel to the search worker and a
-`ticket` which cancels a running scan.
+one), the path the preview belongs to, the one-slot handoff to the search worker
+and a `ticket` which cancels a running scan.
 
 The preview holds a window of the file, not the file: `window_start` and
 `window_start_byte` locate its first line, `window_starts` holds the byte offset
@@ -434,7 +449,10 @@ sends the text, so a huge file is searched without loading it.
 `apply_preview_search` jumps to the first match at or after the offset — or back
 to the first one — by the match's byte offset, which keeps the jump independent
 of the lines before it, and ignores an answer whose generation is not the
-current one. `preview_move_candidate` walks the matches and wraps around at both
+current one. `clear_search` drops the query, matches and current match, bumps
+the generation and ticket, and releases the matches' capacity, so a one-time
+large search does not keep its buffer for the rest of the session.
+`preview_move_candidate` walks the matches and wraps around at both
 ends; `preview_search_active` is true while a query is set and the preview is
 text, which is what makes `n`/`N` navigate the preview instead of the file list
 (a preview search which found nothing still owns the keys). The matching rule is
@@ -610,7 +628,7 @@ early-returns an `anyhow`-backed error.
 | `key_event/shell/utils.rs` | `default_shell`, run one-shot commands (with or without output; `execute_command` clears the screen afterwards, because the command shares hire's terminal), `InterruptGuard` (a `Ctrl-C` stops the running program, not hire), open files (text with `file_read_program`, everything else — or text when `xdg_open` is forced — with `xdg-open` in a background shell), working-dir cache. `fetch_output` runs a program directly and `fetch_shell_output` runs a command line through the default shell; both share `fetch_command_output`, which pops the enhanced keyboard flags and restores raw mode and the alternate screen even when the spawn or the wait fails. `shell_process` pops the flags too. |
 | `key_event/shell/graphics.rs` | `GraphicsSupport`, `GraphicsFilter`: splits kitty graphics APC sequences out of the shell output, answers the child's terminal queries (device attributes, cell/text-area size, status, and always the `CSI 6n` cursor report) and forwards placeholder image transmissions to the real terminal. `TextScreen` is the contract with the parser; the text is fed query by query so a report reflects the cursor position at the query. |
 | `key_event/shell/emulation.rs` | `Hvp`: the escape sequences `vt100` does not implement, translated before they reach the parser. Today `CSI f` (HVP) becomes `CSI H` (CUP); programs which cannot read the terminal size otherwise move the cursor to the bottom right with HVP and ask for its position (`gh`'s prompts do). The state survives across reads, so a sequence split between two reads is still translated. |
-| `key_event/shell/pty.rs` | `PtyProcess`: spawn in a PTY (with the pixel size derived from the cell size), reader thread parsing into the shared `vt100` screen through the graphics filter (which also applies the emulation fixes), write, resize, kill + reap, and `foreground_pid` (the terminal's current foreground process group). |
+| `key_event/shell/pty.rs` | `PtyProcess`: spawn in a PTY (with the pixel size derived from the cell size), a reader thread polling its duplicated descriptor and parsing into the shared `vt100` screen through the graphics filter (which also applies the emulation fixes), write, resize, kill + reap (stopping the reader and killing the shell's session), and `foreground_pid` (the terminal's current foreground process group). |
 | `key_event/shell/session.rs` | `ShellMeta`, `ShellOrigin`, `ClosedShell`, `ShellSession`, `ShellSessions`: the per-tab shell registry. `display_title` names the program running in the session (its foreground process), falling back to the shell program; `closed_state` captures the origin and whether the shell was alive while the user was in the browser (read before `close` drops the session), and `mark_returned_to_browser` sets that flag on every running session when the view detaches; `drain_graphics` hands the reader threads' graphics events to the main loop. |
 | `key_event/shell/input.rs` | `KeySpec` (key + modifiers parsed from `C-s`/`M-u`/`PageUp`/…), `ShellPrefix` (built on `KeySpec`), `encode_key` (`KeyEvent` → terminal bytes) and `encode_paste`; `KeySpec::matches` treats an uppercase event with and without SHIFT as the same key, because `REPORT_ALTERNATE_KEYS` drops the SHIFT bit. |
 | `key_event/shell/mouse.rs` | `encode_mouse`: `MouseEvent` → the child's mouse protocol mode/encoding (SGR, X10/Default, UTF-8), wheel included (only `Shift`+wheel and the scroll mode keep it for hire). |
@@ -746,11 +764,14 @@ confirmation), `delete_file` (physical removal plus selection fix-up),
 `mark_operation` (mark/unmark one or all files) and the menu message builders.
 
 **`key_event/file_search.rs`** — `FileSearcher` keeps the matched indices and a
-sender to a matching worker thread. `init_search_channel` starts that thread,
-`file_search` (async) / `file_search_sync` request matches, and
-`next_candidate` / `prev_candidate` move to the next/previous match. The thread
-matches with `utils::search_indexes`, the same rule the text preview's search
-uses; only the names of the `FileSaver`s are handed to it.
+one-slot request handoff to a matching worker thread. `init_search_channel`
+starts that thread and returns the result slot, `file_search` (async) /
+`file_search_sync` request matches, and `next_candidate` / `prev_candidate` move
+to the next/previous match. The thread matches with `utils::search_indexes`, the
+same rule the text preview's search uses; only the names of the `FileSaver`s are
+handed to it. A new search replaces an older unread request instead of queueing
+another full directory listing, and dropping the `FileSearcher` closes the slot
+so the worker exits.
 
 **`key_event/goto_operation.rs`** — the bookmark menu. `goto_switch` handles
 jumping to a stored directory and entering `+`/`-` sub-modes to add/remove a
@@ -887,7 +908,11 @@ browser, as before.
 `pty.rs`'s `PtyProcess` owns the PTY master and the reader thread; the thread
 parses every chunk into the shared `vt100::Parser` behind a `Mutex`, so a
 background shell keeps consuming output even while hire runs a foreground
-program. Only exits travel through a channel. `foreground_pid` calls
+program. The reader polls its duplicated PTY descriptor with a short timeout
+and checks a stop flag, so killing a shell stops the thread (and frees the
+parser) even when a child still holds the slave open. `kill` also kills the
+shell's session: a foreground or background job which outlived the shell would
+otherwise keep the PTY open. Only exits travel through a channel. `foreground_pid` calls
 `tcgetpgrp` on the master (it reports the slave's foreground process group), and
 `process_name` reads `/proc/<pid>/comm`, so the menu and the status line show
 `vim` while vim owns the shell and the shell's own name at the prompt.
@@ -1209,6 +1234,10 @@ the browser frame underneath.
   the key handler share these so the cursor lands on the line that is drawn.
 - `display_width` — the terminal column width of a text (wide characters take
   two columns), used by the command line cursor and the completion popup.
+- `LatestSlot` (`utils/latest.rs`) — a blocking one-slot handoff between the UI
+  and a worker: `set` replaces an unread value, `take` waits for one or for
+  `close`, and `try_take` polls without blocking. The preview, image and search
+  workers use it so old payloads are dropped instead of queued.
 - The global rendered pane size: `WINDOW_HEIGHT` (`update_window_height`,
   `get_window_height`) sizes list scrolling and the text preview's pages, while
   `WINDOW_WIDTH` (`update_window_width`, `get_window_width`) bounds the text
@@ -1238,8 +1267,9 @@ the browser frame underneath.
 
 `highlight_text(content, path)` is the whole highlighting step: it takes the
 text the UI thread read, and returns `None` when there is nothing to highlight.
-It runs on the highlighting worker (`app/highlight.rs`), never on the UI thread.
-The steps:
+The first window runs it on the highlighting worker (`app/highlight.rs`); a
+reload which must be painted already coloured runs it on the UI thread (see
+`app/preview.rs`). The steps:
 
 - `syntax_for` asks syntect for a syntax: extension first, then file name, then
   the first line of the file. When there is none (or syntect's "Plain Text",
@@ -1255,22 +1285,32 @@ The steps:
   parses what the pane shows, not the file; there is no byte limit any more (the
   window bounds the work).
 
-`SYNTAX_SET` and `THEME` are `lazy_static`s: loading them takes milliseconds,
-which is why the first highlight — not just every later one — happens off the
-UI thread. The theme is `base16-ocean.dark`, or `base16-ocean.light` when
-`$COLORFGBG` (`"fg;bg"`, written by many terminals) reports a light background
-(index >= 7); both themes are bundled with syntect.
+The theme `THEME` is a `lazy_static`; the syntax sets live in another bounded
+cache, `SYNTAX_CACHE`. syntect compiles a syntax's regular expressions on first
+use and keeps them in its `SyntaxSet`, so touching every bundled language
+retains hundreds of MiB. `SYNTAX_CACHE` admits at most `MAX_CACHED_SYNTAXES` = 2
+languages; the next new language replaces both sets and empties the budget.
+Loading the default set again takes about 20 ms, so the replacement is cheap and
+rare. A highlight clones the `Arc` inside the `RwLock` and parses without
+holding the lock, so a rebuild never blocks another highlight; the old sets are
+dropped only after its last in-flight user finishes. `release_freed_memory` then
+calls `malloc_trim(0)` on GNU/Linux, because the allocator otherwise keeps the
+pages of the dropped regexes in its arena and RSS would not fall. The theme is
+`base16-ocean.dark`, or `base16-ocean.light` when `$COLORFGBG` (`"fg;bg"`,
+written by many terminals) reports a light background (index >= 7); both themes
+are bundled with syntect.
 
 `syntect`'s bundled set is Sublime's default package and has **no TOML and no
 INI syntax**, so `Cargo.toml`, `Cargo.lock`, `.conf`, `.ini` and `.cfg` files
 used to be previewed as plain text. `EXTRA_SYNTAXES` holds the two definitions in
 `utils/syntaxes/` (embedded with `include_str!`, parsed by the `yaml-load`
-feature). They live in a second, tiny `EXTRA_SET` built by `SyntaxSetBuilder`:
-merging them into the bundled set would take `into_builder()` + `build()`, which
-re-links all 75 bundled syntaxes and costs hundreds of milliseconds, while a
-second lookup only happens for a file the bundled set does not know.
-`syntax_for` therefore returns the set *and* the syntax, and `highlighted_text`
-hands that set back to `HighlightLines`. The TOML definition claims `toml` and
+feature). They live in the cache's separate, tiny `extra` set built by
+`SyntaxSetBuilder`: merging them into the bundled set would take `into_builder()`
++ `build()`, which re-links all 75 bundled syntaxes and costs hundreds of
+milliseconds, while a second lookup only happens for a file the bundled set does
+not know. `syntax_for` therefore returns the set *and* the syntax, and
+`highlighted_text` hands that set back to `HighlightLines`. The TOML definition
+claims `toml` and
 `lock`; the INI one claims `ini`, `conf`, `cfg`, `properties`, `desktop`,
 `.editorconfig`, `.env` and `gitconfig`. They are deliberately small: comments,
 `[tables]`, `key =`/`key:`, quoted strings (with escapes) and
@@ -1433,6 +1473,12 @@ the sequences would need tmux passthrough wrapping. `a=d` deletes are translated
 to deletes of the image ids this shell forwarded, so a TUI inside a shell can
 never remove hire's own preview image.
 
+Both the incomplete-APC buffer and the buffer of one forwarded image are capped
+at 32 MiB. A chunked image stream whose terminator never arrives drops its
+middle bytes and keeps the opening marker and newest tail, so the buffer stays
+bounded while the terminator can still be found; the oversized sequence is then
+ignored rather than painted as text.
+
 The cursor report is not a graphics answer: a real terminal always sends it, and
 a program which asked for it waits for the report before it reads anything else
 (`gh`'s text prompts block exactly there, and swallow the typed keys while they
@@ -1502,20 +1548,28 @@ dismissed by the next key. Complex menu state (e.g. tab operations) is boxed in
 ### Background work
 
 - **Search:** `FileSearcher` sends `(query, exact, files)` to a worker thread
-  started by `init_search_channel`; the main loop polls the receiver and updates
-  the match list.
+  started by `init_search_channel` through a one-slot handoff; the main loop
+  polls the result slot and updates the match list. A new search replaces an
+  old request instead of queueing it.
 - **Preview search:** `init_preview_search_channel` starts the thread which
   searches the text preview's lines; its answers are `PreviewMatches`
-  (generation + matched line indices). The main loop polls the receiver and
-  calls `apply_preview_search`, which drops an answer of a replaced search. The
-  thread uses the same `utils::search_indexes` rule as the file search and
-  blocks on its channel between queries.
-- **Images:** two threads decode and resize/encode images; the main loop polls
-  their receivers and updates `file_content` / the image protocol.
+  (generation + matched line indices). The request and answer are one-slot
+  handoffs. The main loop polls the result slot and calls `apply_preview_search`,
+  which drops an answer of a replaced search. The thread uses the same
+  `utils::search_indexes` rule as the file search and blocks on its request slot
+  between queries.
+- **Images:** two threads decode and resize/encode images (with a dispatcher
+  draining `ThreadProtocol`'s own channel); the main loop polls the result and
+  response slots every iteration and updates `file_content` / the image
+  protocol. Only the newest image result and resize response are kept.
 - **Syntax highlighting:** one thread (`HighlightPreview`, started once in
-  `main`) parses the selected file's text for the preview. It keeps only the
-  newest request, the main loop keeps only the newest answer
-  (`App::apply_highlight`), and it blocks on its channel when idle.
+  `main`) parses the selected file's text for the preview. Its request and
+  answer are one-slot handoffs: a new request replaces an unread one and the
+  main loop keeps only the newest answer (`App::apply_highlight`). It blocks on
+  its request slot when idle; dropping the preview closes the slot. The syntax
+  sets behind it are a bounded cache: after two languages the sets and their
+  compiled regexes are rebuilt, so the process does not grow with every
+  language visited (`utils::syntax`).
 
 ### Macros
 
@@ -1589,16 +1643,20 @@ line cut at `MAX_PREVIEW_LINE_BYTES` while the line after it is still reached,
 and the probe rejecting binary data while keeping a character cut by its limit),
 `utils::test::test_version_flag` (`-v` and `--version` set the flag, it is off
 by default and `-V` is not bound),
+`app::image_preview::test::*` (clearing the protocol drops the loaded image),
 `app::highlight::test::*` (the worker answers with the path and the window
 generation, answers `None` when there is nothing to highlight — so the UI stops
-waiting — and ignores requests when it was not started) and
+waiting — and ignores requests when it was not started),
+`utils::latest::test::*` (a one-slot handoff replaces an unread value and
+`close` drops it) and
 `utils::syntax::test::*` (a source file highlighted, tabs expanded, plain text
 and unknown files left as before — the latter still parsing ANSI colours, a
 binary file rejected so the preview shows its MIME type, the `$COLORFGBG`
 background guess, the two
-bundled themes, and the configuration formats: a `.toml`/`.lock`/`.conf`/`.ini`
+bundled themes, the configuration formats: a `.toml`/`.lock`/`.conf`/`.ini`
 preview is coloured and every extension the extra definitions claim resolves to
-a syntax),
+a syntax, the two-language cache budget, and highlighting still working after
+the cache is rebuilt),
 `key_event::paste_operation::test::*` (a copy through `c`/`o` or a symlink
 through `s` keeps the marked files, while a move through `p`/`O` and the clear
 entry drop them),
@@ -1607,6 +1665,9 @@ entry drop them),
 `key_event::shell::session::test_cursor_position_query_is_answered` (a
 `printf '\033[5;9H\033[6n'` run in a real `/bin/sh` session gets `CSI 5;9R`
 back through the reader thread),
+`key_event::shell::session::test_kill_releases_a_shell_with_a_running_child`
+(a child which ignores SIGHUP does not keep the reader thread alive after the
+session is closed),
 `key_event::shell::session::test_command_shell_reports_its_exit` (a
 `/bin/sh -c 'exit 0'` session reports its id through the exit channel, so a
 background `xdg-open` is cleaned up without being closed),

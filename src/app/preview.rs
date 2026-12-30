@@ -5,7 +5,6 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, Sender},
         Arc,
     },
     thread,
@@ -26,6 +25,7 @@ use crate::{
         FileContent,
         PreviewWindow,
         read_window,
+        LatestSlot,
     },
 };
 
@@ -132,9 +132,9 @@ pub struct PreviewState {
     /// another search or another file.
     generation: u64,
 
-    /// The channel to the search thread. `None` when the thread was not
+    /// The latest search request for the worker. `None` when the thread was not
     /// started: the preview still scrolls, the search is just unavailable.
-    sender: Option<Sender<PreviewSearchRequest>>,
+    requests: Option<LatestSlot<PreviewSearchRequest>>,
 
     /// The value the running search was started with. A new search bumps it,
     /// which tells the worker to stop scanning the old file.
@@ -214,6 +214,7 @@ impl PreviewState {
         self.generation = self.generation.wrapping_add(1);
         self.query = None;
         self.matches.clear();
+        self.matches.shrink_to_fit();
         self.current = None;
         self.ticket.fetch_add(1, Ordering::SeqCst);
     }
@@ -258,30 +259,40 @@ impl PreviewState {
     }
 }
 
+impl Drop for PreviewState {
+    fn drop(&mut self) {
+        if let Some(requests) = &self.requests {
+            requests.close();
+        }
+    }
+}
+
 impl<'a> App<'a> {
-    /// Start the thread which searches the preview; its answers arrive on the
-    /// returned channel.
+    /// Start the thread which searches the preview; its newest answer is
+    /// returned in the slot.
     ///
     /// The worker scans the file itself, a batch of lines at a time, so a huge
     /// file never has to be loaded to be searched.
-    pub fn init_preview_search_channel(&mut self) -> Receiver<PreviewMatches> {
-        let (update_tx, update_rx) = mpsc::channel::<PreviewMatches>();
-        let (calc_tx, calc_rx) = mpsc::channel::<PreviewSearchRequest>();
+    pub fn init_preview_search_channel(&mut self) -> LatestSlot<PreviewMatches> {
+        let requests: LatestSlot<PreviewSearchRequest> = LatestSlot::new();
+        let results: LatestSlot<PreviewMatches> = LatestSlot::new();
+        let worker_requests = requests.clone();
+        let worker_results = results.clone();
         let ticket = self.preview.ticket.clone();
 
         thread::spawn(move || {
-            while let Ok(request) = calc_rx.recv() {
+            while let Some(request) = worker_requests.take() {
                 let matches = search_preview_file(&request, &ticket);
 
-                if update_tx.send(matches).is_err() {
+                if !worker_results.set(matches) {
                     break
                 }
             }
         });
 
-        self.preview.sender = Some(calc_tx);
+        self.preview.requests = Some(requests);
 
-        update_rx
+        results
     }
 
     /// Start the text preview of `path` with its first window.
@@ -294,6 +305,7 @@ impl<'a> App<'a> {
     pub fn reset_preview(&mut self) {
         self.file_content.reset();
         self.preview.reset();
+        self.image_preview.clear_protocol();
     }
 
     /// Search `query` in the text preview.
@@ -306,7 +318,7 @@ impl<'a> App<'a> {
             return Ok(())
         }
 
-        let Some(sender) = self.preview.sender.clone() else {
+        let Some(requests) = self.preview.requests.clone() else {
             rt_error!("The preview search thread is not running")
         };
 
@@ -322,15 +334,12 @@ impl<'a> App<'a> {
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
 
-        if sender
-            .send(PreviewSearchRequest {
-                generation,
-                ticket,
-                query,
-                path,
-            })
-            .is_err()
-        {
+        if !requests.set(PreviewSearchRequest {
+            generation,
+            ticket,
+            query,
+            path,
+        }) {
             self.preview.clear_search();
             rt_error!("The preview search thread is gone")
         }
@@ -903,7 +912,7 @@ mod test {
         fs,
         path::{Path, PathBuf},
         sync::Mutex,
-        time::{Duration, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
     use ratatui::text::Span;
@@ -961,14 +970,28 @@ mod test {
         (0..count).map(|idx| format!("line {idx}")).collect()
     }
 
+    /// Wait for the search worker's newest answer.
+    fn wait_for_search(rx: &LatestSlot<PreviewMatches>) -> PreviewMatches {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            if let Some(answer) = rx.try_take() {
+                return answer
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "the preview search thread answered"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Run the search and apply its answer, like the main loop does.
-    fn search(app: &mut App, rx: &Receiver<PreviewMatches>, query: &str) {
+    fn search(app: &mut App, rx: &LatestSlot<PreviewMatches>, query: &str) {
         app.preview_search(String::from(query)).unwrap();
 
-        let answer = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the preview search thread answered");
-
+        let answer = wait_for_search(rx);
         app.apply_preview_search(answer);
     }
 
@@ -1412,9 +1435,7 @@ mod test {
         app.goto_dir(&dir, Some(false)).unwrap();
 
         app.preview_search(String::from("line")).unwrap();
-        let stale = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the preview search thread answered");
+        let stale = wait_for_search(&rx);
         assert_eq!(stale.generation, app.preview.generation);
 
         // The preview changed (another file or the same one re-read): the
@@ -1430,10 +1451,8 @@ mod test {
 
     #[test]
     fn test_preview_match_ranges() {
-        let state = PreviewState {
-            query: Some(String::from("needle")),
-            ..Default::default()
-        };
+        let mut state = PreviewState::default();
+        state.query = Some(String::from("needle"));
 
         let line = Line::from(vec![
             Span::raw("a nee"),

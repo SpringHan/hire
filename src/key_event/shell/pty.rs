@@ -2,9 +2,12 @@
 //! hire keeps the real one and can detach and attach the shell at will.
 
 use std::{
-    io::{Read, Write},
+    fs,
+    io::{self, Read, Write},
+    os::fd::{AsRawFd, FromRawFd},
     path::Path,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{Sender, SyncSender},
         Arc, Mutex,
     },
@@ -30,6 +33,10 @@ pub struct PtyProcess {
     size: (u16, u16),
     /// Cell size in pixels; `(0, 0)` when it is unknown.
     cell: (u16, u16),
+    /// The reader thread checks this between polls so killing a shell releases
+    /// its parsed screen even when a descendant still holds the PTY open.
+    reader_stop: Arc<AtomicBool>,
+    killed: bool,
 }
 
 impl PtyProcess {
@@ -37,7 +44,7 @@ impl PtyProcess {
     ///
     /// The reader thread parses the output into `screen`, splits kitty image
     /// sequences off for `graphics`, and sends the shell id through `exited`
-    /// when the slave side is closed.
+    /// when the reader ends (the slave side closed or the shell was killed).
     pub fn spawn(
         program: &str,
         args: &[&str],
@@ -75,16 +82,31 @@ impl PtyProcess {
         // see EOF when the child exits.
         drop(pair.slave);
 
-        let mut reader = pair
+        let master_fd = pair
             .master
-            .try_clone_reader()
-            .map_err(|err| anyhow!("Cannot read from the pty: {err}"))?;
+            .as_raw_fd()
+            .ok_or_else(|| anyhow!("The pty has no file descriptor"))?;
+        let reader_fd = unsafe { libc::dup(master_fd) };
+
+        if reader_fd < 0 {
+            return Err(anyhow!(
+                "Cannot duplicate the pty: {}",
+                io::Error::last_os_error()
+            ).into())
+        }
+
+        let _ = unsafe {
+            libc::fcntl(reader_fd, libc::F_SETFD, libc::FD_CLOEXEC)
+        };
+        let mut reader = unsafe { std::fs::File::from_raw_fd(reader_fd) };
         let writer = pair
             .master
             .take_writer()
             .map_err(|err| anyhow!("Cannot write to the pty: {err}"))?;
 
         let cell = graphics.support.cell;
+        let reader_stop = Arc::new(AtomicBool::new(false));
+        let stop = reader_stop.clone();
 
         std::thread::Builder::new()
             .name(format!("hire-shell-{}", id.0))
@@ -92,8 +114,36 @@ impl PtyProcess {
                 let mut buf = [0u8; 8192];
                 let mut filter = GraphicsFilter::new(graphics.support);
                 let events = graphics.events;
+                let reader_fd = reader.as_raw_fd();
 
                 loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break
+                    }
+
+                    let mut pollfd = libc::pollfd {
+                        fd: reader_fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let ready = unsafe { libc::poll(&mut pollfd, 1, 100) };
+
+                    if ready < 0 {
+                        if io::Error::last_os_error().kind() ==
+                            io::ErrorKind::Interrupted
+                        {
+                            continue
+                        }
+
+                        break
+                    }
+
+                    if ready == 0 || pollfd.revents &
+                        (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0
+                    {
+                        continue
+                    }
+
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
@@ -126,6 +176,8 @@ impl PtyProcess {
             child,
             size: (rows, cols),
             cell,
+            reader_stop,
+            killed: false,
         })
     }
 
@@ -175,10 +227,63 @@ impl PtyProcess {
     }
 
     pub fn kill(&mut self) {
+        if self.killed {
+            return
+        }
+
+        self.killed = true;
+        self.reader_stop.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
+        if let Some(pid) = self.child.process_id() {
+            kill_session(pid);
+        }
         // Reap it so a closed session does not leave a zombie behind. SIGKILL
         // makes this immediate.
         let _ = self.child.wait();
+    }
+}
+
+/// Kill every process in the shell's session, including jobs which outlive the
+/// shell itself and would otherwise keep the PTY (and its parser) alive.
+fn kill_session(session: u32) {
+    let _ = unsafe { libc::kill(-(session as i32), libc::SIGKILL) };
+
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return
+    };
+
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue
+        };
+
+        if pid <= 1 {
+            continue
+        }
+
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue
+        };
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue
+        };
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let _ppid = fields.next();
+        let _pgrp = fields.next();
+
+        let Some(owner) = fields.next().and_then(|value| value.parse::<u32>().ok())
+        else {
+            continue
+        };
+
+        if owner == session {
+            let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
     }
 }
 
